@@ -1273,8 +1273,8 @@ def parse_args():
     parser.add_argument("--tactile_embed_dim", type=int, default=64)
     parser.add_argument("--tactile_fusion", choices=("gated", "proj_concat"), default="gated",
                         help="Must match the trained Stage 2 actor checkpoint ('gated' or 'proj_concat').")
-    parser.add_argument("--tactile_fxy_scale", type=float, default=40.0)
-    parser.add_argument("--tactile_fz_scale", type=float, default=80.0)
+    parser.add_argument("--tactile_fxy_scale", type=float, default=20.0)
+    parser.add_argument("--tactile_fz_scale", type=float, default=160.0)
     parser.add_argument("--tactile_tare_between_episodes", action=argparse.BooleanOptionalAction, default=True,
                         help="Auto-tare both Paxini sensors in parallel after each auto-reset.")
     parser.add_argument("--tactile_max_peak_fz", type=float, default=0.0,

@@ -55,12 +55,14 @@ def test_calibrated_tactile_config_matches_so101_test_tube():
     assert cfg.right.flip_x is False and cfg.right.flip_y is False
     assert cfg.left.rotate_shear_with_rot90 is False
     assert cfg.right.rotate_shear_with_rot90 is False
-    assert cfg.normalization.taxel_fxy_scale == pytest.approx(40.0)
-    assert cfg.normalization.taxel_fz_scale == pytest.approx(80.0)
-    assert cfg.safety.max_peak_fz == pytest.approx(140.0)
-    assert cfg.safety.overload_peak_fz == pytest.approx(110.0)
-    assert cfg.safety.imbalance_baseline == pytest.approx(28.0)
-    assert cfg.safety.imbalance_scale == pytest.approx(30.0)
+    assert cfg.normalization.taxel_fxy_scale == pytest.approx(20.0)
+    assert cfg.normalization.taxel_fz_scale == pytest.approx(160.0)
+    assert cfg.normalization.res_fxy_scale == pytest.approx(30.0)
+    assert cfg.normalization.res_fz_scale == pytest.approx(250.0)
+    assert cfg.safety.max_peak_fz == pytest.approx(215.0)
+    assert cfg.safety.overload_peak_fz == pytest.approx(185.0)
+    assert cfg.safety.imbalance_baseline == pytest.approx(42.0)
+    assert cfg.safety.imbalance_scale == pytest.approx(25.0)
 
 
 def test_tactile_jsonc_templates_parse_cleanly():
@@ -72,7 +74,7 @@ def test_tactile_jsonc_templates_parse_cleanly():
         assert parsed["tactile_dim"] == 54
         assert parsed["tactile_embed_dim"] == 64
         assert parsed["tactile_fusion"] == "gated"
-        assert parsed["tactile_max_peak_fz"] == pytest.approx(140.0)
+        assert parsed["tactile_max_peak_fz"] == pytest.approx(215.0)
         assert parsed["dry_run"] is True
 
 
@@ -105,7 +107,7 @@ def test_compute_tactile_physics_and_normalization_np():
     extreme = np.zeros((2, 3, 3, 3), dtype=np.float32)
     extreme[0, 0, 0] = [400.0, -400.0, 800.0]
     normed = paxini.normalize_tactile_grid_np(
-        extreme, taxel_fxy_scale=40.0, taxel_fz_scale=80.0, clip_value=3.0,
+        extreme, taxel_fxy_scale=20.0, taxel_fz_scale=160.0, clip_value=3.0,
     )
     assert normed.shape == (2, 3, 3, 3)
     np.testing.assert_allclose(normed[0, 0, 0], [3.0, -3.0, 3.0], atol=1e-6)
@@ -213,26 +215,31 @@ def test_contact_adaptive_bc_weight_test_tube_calibration():
         compute_contact_imbalance_norm,
     )
 
-    tac = torch.zeros(3, 54)
+    tac = torch.zeros(4, 54)
     # Sample 0: free space (imbalance = 0)
-    # Sample 1: normal SO-101 test-tube grasp (|F_L - F_R| = 22 <= baseline 28)
-    tac[1, 2] = 62.0
-    tac[1, 27 + 2] = 40.0
-    # Sample 2: strong insertion jam (|F_L - F_R| = 88 >> baseline 28)
-    tac[2, 2] = 110.0
-    tac[2, 27 + 2] = 22.0
+    # Sample 1: steady SO-101 teleop test-tube carry (|F_L - F_R| = 36 <= baseline 42)
+    tac[1, 2] = 150.0
+    tac[1, 27 + 2] = 114.0
+    # Sample 2: rim-contact insertion (|F_L - F_R| = 66)
+    tac[2, 2] = 147.0
+    tac[2, 27 + 2] = 81.0
+    # Sample 3: strong insertion jam (|F_L - F_R| = 84)
+    tac[3, 2] = 143.0
+    tac[3, 27 + 2] = 59.0
 
     imb = compute_contact_imbalance_norm(tac)
     assert imb[0].item() == pytest.approx(0.0, abs=1e-5)
-    assert imb[1].item() == pytest.approx(22.0, abs=1e-4)
-    assert imb[2].item() == pytest.approx(88.0, abs=1e-4)
+    assert imb[1].item() == pytest.approx(36.0, abs=1e-4)
+    assert imb[2].item() == pytest.approx(66.0, abs=1e-4)
+    assert imb[3].item() == pytest.approx(84.0, abs=1e-4)
 
     beta = compute_contact_adaptive_bc_weight(
-        imb, bc_max=10.0, bc_min=3.0, imbalance_baseline=28.0, imbalance_scale=30.0, gamma=1.0,
+        imb, bc_max=10.0, bc_min=3.0, imbalance_baseline=42.0, imbalance_scale=25.0, gamma=1.0,
     )
     assert beta[0].item() == pytest.approx(10.0, abs=1e-5)
     assert beta[1].item() == pytest.approx(10.0, abs=1e-5)
-    assert 3.0 <= beta[2].item() < 6.0
+    assert 5.0 < beta[2].item() < 6.2
+    assert 3.8 < beta[3].item() < 4.8
 
 
 def test_stage1_vt_encoder_decoder_and_recon():

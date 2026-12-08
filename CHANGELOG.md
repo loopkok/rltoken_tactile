@@ -6,6 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.1.2] - 2026-12-08
+
+### Changed
+
+- **Recalibrated tactile normalization & safety thresholds from real SO-101 teleop test-tube pick-and-insert recordings** (3 episodes: 15 s static grasp + 60 s & 30 s full pick-and-insert, 526+ dual-firm contact frames; steady peak `Fz` p50=148 / p95=152 / max=163, `|Fxy|` p50=13 / max=15, steady carry `|F_L − F_R|` = 30–40 [tight static 40.4–42.4], smooth insertion = 45.4, rim-contact/jam = 53.8–84.4):
+  - `taxel_fxy_scale`: `40.0 → 20.0` (2× shear signal resolution; `clip=3.0` covers ±60)
+  - `taxel_fz_scale`: `80.0 → 160.0` (normal peak `p50=148 → 0.93`; `uint8` max `255 → 1.59`, zero clip loss)
+  - `res_fxy_scale`: `150.0 → 30.0`, `res_fz_scale`: `300.0 → 250.0` (reserved reference scales)
+  - `imbalance_baseline`: `28.0 → 42.0`, `imbalance_scale`: `30.0 → 25.0` (keeps steady carry at full `β=10.0`, relaxes to `~5.7` at `65.8` rim contact and `~4.3` at `84.4` jam)
+  - `overload_peak_fz`: `110.0 → 185.0`, `max_peak_fz`: `140.0 → 215.0` (`+52` above normal max `163`, `40` below `uint8` hardware ceiling `255`)
+  - Updated consistently across `configs/{tactile_paxini_so101,stage2_pi05_tactile,infer_pi05_tactile}.json`, driver/policy/script defaults, and `tests/test_paxini_tactile.py`.
+- `so101_tools/paxini_tactile.py`: Raised default visualizer `Fz Max` to `160` (slider max `255`) and `Fxy` to `20`.
+- `so101_tools/run_so101_record_tactile.sh`: Set `SMOKE=1` default `EPISODE_TIME_S=30` (removed duplicate timestamp suffix since `lerobot-record` appends one automatically) and normal default `EPISODE_TIME_S=25` / `RESET_TIME_S=8` to avoid long idle tails after the ~10–14 s task finishes.
+
+---
+
 ## [0.1.1] - 2026-12-08
 
 ### Added

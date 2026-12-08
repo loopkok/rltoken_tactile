@@ -2,8 +2,8 @@
   // ═══════════════════════════════════════════════════════════════════
   //  Stage 2 online RL config — Dual Paxini MC-M2020-Elite tactile
   //  Usage: python scripts/train_rlt_stage2_pi05.py --config configs/stage2_pi05_tactile.json
-  //  Thresholds calibrated from real SO-101 test-tube grasp:
-  //    left peak Fz ≈ 62, right peak Fz ≈ 48, |F_L - F_R| ≈ 22 (raw counts, scale=1.0)
+  //  Thresholds calibrated from real SO-101 teleop test-tube pick+insert episodes:
+  //    firm peak Fz p50=148 / max=163, |Fxy| max=15, carry |F_L - F_R|=30~40, rim-contact=54~84
   //  Keep "dry_run": true for the first preflight check, then set to false.
   // ═══════════════════════════════════════════════════════════════════
 
@@ -38,23 +38,23 @@
   "tactile_embed_dim": 64,            // balanced PaxiniTactileEncoder output width
   "tactile_fusion": "gated",          // "gated" (zero-init FiLM) or "proj_concat" (ablation)
   "tactile_dropout": 0.1,             // occasional sensor dropout for visual robustness
-  "tactile_fxy_scale": 40.0,          // matches configs/tactile_paxini_so101.json
-  "tactile_fz_scale": 80.0,           // normal test-tube peak 62 -> ~0.78 normalized
+  "tactile_fxy_scale": 20.0,          // matches configs/tactile_paxini_so101.json (max |Fxy| ~15 -> 0.75)
+  "tactile_fz_scale": 160.0,          // normal peak Fz p50=148 -> ~0.93; uint8 cap 255 -> 1.59
   "tactile_tare_between_episodes": true,
 
   // Contact-adaptive BC regularization beta(tau):
-  //   At normal grasp imbalance (|F_L - F_R| ≈ 22 <= baseline 28): full online_bc_weight (10.0).
-  //   On insertion jamming / rim contact (> 28): smoothly relaxes down toward contact_bc_min (3.0)
+  //   Steady carry (|F_L - F_R| ≈ 30~40 <= baseline 42): full online_bc_weight (10.0).
+  //   Rim contact / insertion jam (65.8 -> ~5.7, 84.4 -> ~4.3): smoothly relaxes toward 3.0
   //   so Actor can make force-driven micro-adjustments; HIL human steps always keep full beta.
   "contact_adaptive_bc": true,
   "contact_bc_min": 3.0,
-  "contact_imbalance_baseline": 28.0,
-  "contact_imbalance_scale": 30.0,
+  "contact_imbalance_baseline": 42.0,
+  "contact_imbalance_scale": 25.0,
   "contact_bc_gamma": 1.0,
 
-  // Safety shield (raw counts, scale=1.0; >2x normal peak 62)
-  "tactile_max_peak_fz": 140.0,       // hold last commanded pose on ACTOR overload (0 = disable)
-  "tactile_overload_peak_fz": 110.0,  // soft penalty threshold
+  // Safety shield (raw uint8 counts 0..255, scale=1.0; normal teleop max=163)
+  "tactile_max_peak_fz": 215.0,       // hold last commanded pose on ACTOR overload (0 = disable)
+  "tactile_overload_peak_fz": 185.0,  // soft penalty threshold
   "tactile_overload_penalty": 0.0,    // 0.0 keeps strict paper sparse terminal reward
 
   // ── 4. RTC real-time chunked inference ─────────────────────────────

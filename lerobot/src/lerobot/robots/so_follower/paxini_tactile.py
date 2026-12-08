@@ -148,8 +148,8 @@ def compute_tactile_physics_np(
 def normalize_tactile_grid_np(
     tactile_flat_or_grid: np.ndarray,
     *,
-    taxel_fxy_scale: float = 40.0,
-    taxel_fz_scale: float = 80.0,
+    taxel_fxy_scale: float = 20.0,
+    taxel_fz_scale: float = 160.0,
     clip_value: float = 3.0,
 ) -> np.ndarray:
     """Scale raw dual-finger 3D taxels to roughly ``[-1, 1]`` with outlier clipping."""
@@ -175,19 +175,19 @@ class PaxiniFingerConfig:
 
 @dataclass
 class DualPaxiniNormalizationConfig:
-    taxel_fxy_scale: float = 40.0
-    taxel_fz_scale: float = 80.0
-    res_fxy_scale: float = 150.0
-    res_fz_scale: float = 300.0
+    taxel_fxy_scale: float = 20.0
+    taxel_fz_scale: float = 160.0
+    res_fxy_scale: float = 30.0
+    res_fz_scale: float = 250.0
     clip_value: float = 3.0
 
 
 @dataclass
 class DualPaxiniSafetyConfig:
-    max_peak_fz: float = 140.0
-    overload_peak_fz: float = 110.0
-    imbalance_baseline: float = 28.0
-    imbalance_scale: float = 30.0
+    max_peak_fz: float = 215.0
+    overload_peak_fz: float = 185.0
+    imbalance_baseline: float = 42.0
+    imbalance_scale: float = 25.0
 
 
 @dataclass

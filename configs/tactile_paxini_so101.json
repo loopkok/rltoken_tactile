@@ -35,21 +35,25 @@
     "rotate_shear_with_rot90": false
   },
 
-  // Measured reference during normal firm test-tube grasp on SO-101:
-  //   left peak Fz ≈ 62, right peak Fz ≈ 48, dual imbalance |F_L - F_R| ≈ 22
+  // Measured across 3 real SO-101 teleop test-tube recordings (15s + 60s + 30s, 526+ firm frames):
+  //   steady grasp peak Fz : L p50=148 / p95=152 / max=163, R p50=130 / p95=140 / max=145 (uint8 cap 255)
+  //   frame max |Fx, Fy|   : p50=13 / p95=15 / max=15
+  //   single-finger res_Fz : p50=208 / p95=219 / max=231  |  res_Fxy: p50=21.4 / max=23.0
+  //   |F_L - F_R| imbalance: steady carry 30~39.5 (tight static 40.4~42.4),
+  //                          smooth insertion 45.4, rim-contact/jam 53.8~84.4
   "normalization": {
-    "taxel_fxy_scale": 40.0,
-    "taxel_fz_scale": 80.0,
-    "res_fxy_scale": 150.0,
-    "res_fz_scale": 300.0,
+    "taxel_fxy_scale": 20.0,         // normal max |Fxy| ~15 -> 0.75 normalized; clip 3.0 covers +-60
+    "taxel_fz_scale": 160.0,         // normal peak Fz p50=148 -> 0.93; uint8 max 255 -> 1.59 (no clip loss)
+    "res_fxy_scale": 30.0,           // reserved reference scale for raw 16D resultant Fxy (max ~23)
+    "res_fz_scale": 250.0,           // reserved reference scale for raw 16D resultant Fz (max ~231)
     "clip_value": 3.0
   },
 
-  // Stage 2 safety & contact-adaptive BC defaults tailored to fragile test-tube insertion.
+  // Stage 2 safety & contact-adaptive BC defaults calibrated from real test-tube insertion quantiles.
   "safety": {
-    "max_peak_fz": 140.0,            // Hard shield (>2x normal grasp peak 62)
-    "overload_peak_fz": 110.0,       // Optional soft penalty onset
-    "imbalance_baseline": 28.0,      // Normal SO-101 asymmetric jaw grasp (~22) stays anchored to VLA
-    "imbalance_scale": 30.0          // Excess |F_L - F_R| normalization for contact-adaptive beta(tau)
+    "max_peak_fz": 215.0,            // Hard shield (+52 above normal max 163; 40 below uint8 cap 255)
+    "overload_peak_fz": 185.0,       // Optional soft penalty onset (+22 above normal max 163)
+    "imbalance_baseline": 42.0,      // Steady carry (30~40) stays anchored to VLA (beta=10.0)
+    "imbalance_scale": 25.0          // Excess |F_L - F_R| decay (65.8 -> beta~5.7, 84.4 -> beta~4.3)
   }
 }

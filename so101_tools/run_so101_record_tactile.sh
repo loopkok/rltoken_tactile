@@ -50,16 +50,18 @@ TASK="${TASK:-Insert the test tube into the rack}"
 DATASET_ROOT="${DATASET_ROOT:-}"
 
 if [ "${SMOKE:-0}" = "1" ]; then
-    STAMP="$(date +%Y%m%d_%H%M%S)"
-    REPO_ID="${REPO_ID:-local/so101_tactile_smoke_${STAMP}}"
+    # Note: lerobot-record already appends a timestamp suffix automatically when creating dirs.
+    REPO_ID="${REPO_ID:-local/so101_tactile_smoke}"
     NUM_EPISODES="${NUM_EPISODES:-1}"
-    EPISODE_TIME_S="${EPISODE_TIME_S:-15}"
+    EPISODE_TIME_S="${EPISODE_TIME_S:-30}"
     RESET_TIME_S="${RESET_TIME_S:-5}"
 else
+    # Real teleop test-tube pick+insert takes ~10-14 s; keep episodes concise (25 s default)
+    # to avoid long idle tails at the end of every demo.
     REPO_ID="${REPO_ID:-local/so101_test_tube_tactile}"
     NUM_EPISODES="${NUM_EPISODES:-60}"
-    EPISODE_TIME_S="${EPISODE_TIME_S:-60}"
-    RESET_TIME_S="${RESET_TIME_S:-10}"
+    EPISODE_TIME_S="${EPISODE_TIME_S:-25}"
+    RESET_TIME_S="${RESET_TIME_S:-8}"
 fi
 
 if [ "${TACTILE_CFG+set}" != "set" ]; then

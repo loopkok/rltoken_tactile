@@ -1758,20 +1758,20 @@ def parse_args():
                         help="Multi-modal fusion: 'gated' (zero-init contact FiLM) or 'proj_concat'.")
     parser.add_argument("--tactile_dropout", type=float, default=0.0,
                         help="Probability of zeroing tactile input during Actor training.")
-    parser.add_argument("--tactile_fxy_scale", type=float, default=40.0)
-    parser.add_argument("--tactile_fz_scale", type=float, default=80.0)
+    parser.add_argument("--tactile_fxy_scale", type=float, default=20.0)
+    parser.add_argument("--tactile_fz_scale", type=float, default=160.0)
     parser.add_argument("--tactile_tare_between_episodes", action=argparse.BooleanOptionalAction, default=True,
                         help="Auto-tare both Paxini sensors in parallel after each auto-reset (skipped in manual_positioning).")
     parser.add_argument("--contact_adaptive_bc", action="store_true",
                         help="Relax BC weight beta(tau) on high dual-finger imbalance |F_L - F_R| (keeps full beta on HIL steps).")
     parser.add_argument("--contact_bc_min", type=float, default=3.0)
-    parser.add_argument("--contact_imbalance_baseline", type=float, default=28.0,
-                        help="Normal grasp imbalance deadzone (SO-101 test-tube grasp ≈ 22).")
-    parser.add_argument("--contact_imbalance_scale", type=float, default=30.0)
+    parser.add_argument("--contact_imbalance_baseline", type=float, default=42.0,
+                        help="Normal teleop carry imbalance deadzone (SO-101 test-tube carry ≈ 30-40).")
+    parser.add_argument("--contact_imbalance_scale", type=float, default=25.0)
     parser.add_argument("--contact_bc_gamma", type=float, default=1.0)
     parser.add_argument("--tactile_max_peak_fz", type=float, default=0.0,
                         help="Hard ACTOR safety shield: hold last commanded pose if live peak Fz >= this (0 = disabled).")
-    parser.add_argument("--tactile_overload_peak_fz", type=float, default=110.0,
+    parser.add_argument("--tactile_overload_peak_fz", type=float, default=185.0,
                         help="Soft overload penalty threshold on per-taxel peak Fz.")
     parser.add_argument("--tactile_overload_penalty", type=float, default=0.0,
                         help="Small negative reward subtracted per overloaded critical step (0 = strict sparse reward).")

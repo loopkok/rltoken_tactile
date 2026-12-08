@@ -137,8 +137,8 @@ def main() -> None:
         use_tactile=is_vt_stage1,
         tactile_stage1_fusion=is_vt_stage1,
         tactile_dim=int(saved_cfg.get("tactile_dim", 54)),
-        tactile_fxy_scale=float(saved_cfg.get("tactile_fxy_scale", 40.0)),
-        tactile_fz_scale=float(saved_cfg.get("tactile_fz_scale", 80.0)),
+        tactile_fxy_scale=float(saved_cfg.get("tactile_fxy_scale", 20.0)),
+        tactile_fz_scale=float(saved_cfg.get("tactile_fz_scale", 160.0)),
     )
     encoder = RLTokenEncoder(rlt_config).to(device)
     encoder.load_state_dict(ckpt["encoder_state_dict"])

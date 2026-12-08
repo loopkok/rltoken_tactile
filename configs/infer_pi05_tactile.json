@@ -40,10 +40,10 @@
   "tactile_dim": 54,
   "tactile_embed_dim": 64,
   "tactile_fusion": "gated",          // auto-matched from checkpoint provenance when present
-  "tactile_fxy_scale": 40.0,
-  "tactile_fz_scale": 80.0,
+  "tactile_fxy_scale": 20.0,
+  "tactile_fz_scale": 160.0,
   "tactile_tare_between_episodes": true,
-  "tactile_max_peak_fz": 140.0,       // hard ACTOR safety shield (0 = disable)
+  "tactile_max_peak_fz": 215.0,       // hard ACTOR safety shield (+52 above normal max 163; 0 = disable)
 
   // ── Execution ──────────────────────────────────────────────────────
   "control_fps": 30.0,

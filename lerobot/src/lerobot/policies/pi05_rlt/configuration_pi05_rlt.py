@@ -77,8 +77,8 @@ class PI05RLTConfig(PreTrainedConfig):
     tactile_recon_weight: float = 0.5     # Stage 1 auxiliary tactile reconstruction loss weight
     tactile_wrist_mask_prob: float = 0.0  # Stage 1 random wrist-token occlusion probability
     tactile_dropout: float = 0.0          # Stage 2 tactile modality dropout during actor training
-    tactile_fxy_scale: float = 40.0       # raw Fx/Fy normalization divisor
-    tactile_fz_scale: float = 80.0        # raw Fz normalization divisor (test tube peak ~62)
+    tactile_fxy_scale: float = 20.0       # raw Fx/Fy normalization divisor (teleop max ~15)
+    tactile_fz_scale: float = 160.0       # raw Fz normalization divisor (teleop peak p50=148, max=163)
     tactile_clip: float = 3.0
 
     # ── SO-101 action space (matches trained π0.5 checkpoint) ────────────

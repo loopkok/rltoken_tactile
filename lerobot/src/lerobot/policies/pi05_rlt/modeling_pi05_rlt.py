@@ -42,8 +42,8 @@ PAXINI_PHYSICS_DIM = 16  # res_L(3), res_R(3), sum(3), diff(3), cop_L(2), cop_R(
 def normalize_tactile_tensor(
     tactile: Tensor,
     *,
-    fxy_scale: float = 40.0,
-    fz_scale: float = 80.0,
+    fxy_scale: float = 20.0,
+    fz_scale: float = 160.0,
     clip_value: float = 3.0,
 ) -> Tensor:
     """Normalize raw dual-finger Paxini ``(..., 54)`` or ``(..., 2, 3, 3, 3)`` force tensors."""
@@ -109,13 +109,13 @@ def compute_contact_adaptive_bc_weight(
     *,
     bc_max: float,
     bc_min: float = 3.0,
-    imbalance_baseline: float = 28.0,
-    imbalance_scale: float = 30.0,
+    imbalance_baseline: float = 42.0,
+    imbalance_scale: float = 25.0,
     gamma: float = 1.0,
 ) -> Tensor:
     """Contact-adaptive BC anchor ``beta(tau)`` for RL-Token Eq. (5).
 
-    Below ``imbalance_baseline`` (normal asymmetric SO-101 grasp, e.g. ~22 on a test tube),
+    Below ``imbalance_baseline`` (steady asymmetric SO-101 teleop carry, ~30-40 on a test tube),
     ``beta = bc_max`` keeps the Actor tightly anchored to the frozen VLA reference.
     When jamming / tilt elevates ``|F_L - F_R|`` above baseline, ``beta`` decays smoothly
     toward ``bc_min`` so the Actor can exploit tactile feedback to wiggle & align.
@@ -138,8 +138,8 @@ class PaxiniTactileEncoder(nn.Module):
         tactile_dim: int = PAXINI_TACTILE_DIM,
         embed_dim: int = 64,
         *,
-        fxy_scale: float = 40.0,
-        fz_scale: float = 80.0,
+        fxy_scale: float = 20.0,
+        fz_scale: float = 160.0,
         clip_value: float = 3.0,
         inputs_already_normalized: bool = False,
     ) -> None:
@@ -240,8 +240,8 @@ class RLTokenEncoder(nn.Module):
             self.tactile_encoder = PaxiniTactileEncoder(
                 tactile_dim=int(getattr(config, "tactile_dim", PAXINI_TACTILE_DIM)),
                 embed_dim=int(getattr(config, "tactile_embed_dim", 64)),
-                fxy_scale=float(getattr(config, "tactile_fxy_scale", 40.0)),
-                fz_scale=float(getattr(config, "tactile_fz_scale", 80.0)),
+                fxy_scale=float(getattr(config, "tactile_fxy_scale", 20.0)),
+                fz_scale=float(getattr(config, "tactile_fz_scale", 160.0)),
                 clip_value=float(getattr(config, "tactile_clip", 3.0)),
             )
             self.tactile_token_proj = nn.Linear(self.tactile_encoder.finger_token_dim, d)
@@ -500,8 +500,8 @@ class RLTChunkActor(nn.Module):
             self.tactile_encoder = PaxiniTactileEncoder(
                 tactile_dim=self.tactile_dim,
                 embed_dim=self.tactile_embed_dim,
-                fxy_scale=float(getattr(config, "tactile_fxy_scale", 40.0)),
-                fz_scale=float(getattr(config, "tactile_fz_scale", 80.0)),
+                fxy_scale=float(getattr(config, "tactile_fxy_scale", 20.0)),
+                fz_scale=float(getattr(config, "tactile_fz_scale", 160.0)),
                 clip_value=float(getattr(config, "tactile_clip", 3.0)),
             )
             self.vis_proj = nn.Sequential(
@@ -639,8 +639,8 @@ class RLTTwinCritic(nn.Module):
                     "tactile_encoder": PaxiniTactileEncoder(
                         tactile_dim=self.tactile_dim,
                         embed_dim=self.tactile_embed_dim,
-                        fxy_scale=float(getattr(config, "tactile_fxy_scale", 40.0)),
-                        fz_scale=float(getattr(config, "tactile_fz_scale", 80.0)),
+                        fxy_scale=float(getattr(config, "tactile_fxy_scale", 20.0)),
+                        fz_scale=float(getattr(config, "tactile_fz_scale", 160.0)),
                         clip_value=float(getattr(config, "tactile_clip", 3.0)),
                     ),
                     "vis_proj": nn.Sequential(nn.LayerNorm(z_dim), nn.Linear(z_dim, self.hidden_dim), nn.ReLU()),

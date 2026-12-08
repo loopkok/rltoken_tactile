@@ -92,8 +92,8 @@ def parse_args():
                         help="Auxiliary tactile reconstruction MSE weight in Stage 1")
     parser.add_argument("--tactile_wrist_mask_prob", type=float, default=0.25,
                         help="Random wrist-token masking probability for cross-modal reconstruction")
-    parser.add_argument("--tactile_fxy_scale", type=float, default=40.0)
-    parser.add_argument("--tactile_fz_scale", type=float, default=80.0)
+    parser.add_argument("--tactile_fxy_scale", type=float, default=20.0)
+    parser.add_argument("--tactile_fz_scale", type=float, default=160.0)
     parser.add_argument("--dry_run", action="store_true",
                         help="Run one finite forward/backward check, then exit")
     return parser.parse_args()

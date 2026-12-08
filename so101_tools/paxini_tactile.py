@@ -820,8 +820,8 @@ _WEB_HTML = r"""<!DOCTYPE html>
     <div class="hud-section">
       <div class="hud-label">Display Scale · 显示量程</div>
       <div class="colorbar" id="colorbar"></div>
-      <div class="cb-ticks"><span>0</span><span id="cbMid">40</span><span id="cbMax">80</span></div>
-      <div class="slider-row"><span>Fz Max</span><input type="range" id="rangeFz" min="5" max="200" value="80" /><span id="lblFz">80</span></div>
+      <div class="cb-ticks"><span>0</span><span id="cbMid">80</span><span id="cbMax">160</span></div>
+      <div class="slider-row"><span>Fz Max</span><input type="range" id="rangeFz" min="5" max="255" value="160" /><span id="lblFz">160</span></div>
       <div class="slider-row"><span>UI Gate</span><input type="range" id="rangeDz" min="0" max="5" step="0.5" value="0.5" /><span id="lblDz">0.5</span></div>
     </div>
   </div>
@@ -1320,7 +1320,7 @@ def render_cv2_finger_heatmap(
     cmap: int,
     *,
     heat_size: int = 324,
-    max_fz: float = 80.0,
+    max_fz: float = 160.0,
     max_fxy: float = 15.0,
     smooth: bool = True,
     ui_deadzone: float = 0.5,
@@ -1382,7 +1382,7 @@ def render_cv2_finger_heatmap(
     return img
 
 
-def run_cv2_visualizer(dual: DualPaxiniTactile, max_fz: float = 80.0, max_fxy: float = 40.0) -> None:
+def run_cv2_visualizer(dual: DualPaxiniTactile, max_fz: float = 160.0, max_fxy: float = 20.0) -> None:
     import cv2
 
     cmaps = [
@@ -1560,8 +1560,8 @@ def main() -> None:
     ap.add_argument("--poll-hz", type=float, default=100.0)
     ap.add_argument("--scale-xy", type=float, default=1.0, help="LSB scale for Fx/Fy (check datasheet, e.g. 0.1)")
     ap.add_argument("--scale-z", type=float, default=1.0, help="LSB scale for Fz (check datasheet, e.g. 0.1)")
-    ap.add_argument("--max-fz", type=float, default=80.0)
-    ap.add_argument("--max-fxy", type=float, default=40.0)
+    ap.add_argument("--max-fz", type=float, default=160.0)
+    ap.add_argument("--max-fxy", type=float, default=20.0)
     ap.add_argument("--backend", choices=("auto", "web", "cv2", "none"), default="auto")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)

@@ -115,8 +115,8 @@ def build_export_config_kwargs(stage1_ckpt: dict, stage2_ckpt: dict, device: str
             "tactile_dim": int(provenance.get("tactile_dim", stage2_ckpt.get("tactile_dim") or kwargs.get("tactile_dim", 54))),
             "tactile_embed_dim": int(provenance.get("tactile_embed_dim", stage2_ckpt.get("tactile_embed_dim") or kwargs.get("tactile_embed_dim", 64))),
             "tactile_fusion": str(provenance.get("tactile_fusion", stage2_ckpt.get("tactile_fusion") or kwargs.get("tactile_fusion", "gated"))),
-            "tactile_fxy_scale": float(provenance.get("tactile_fxy_scale", stage2_ckpt.get("tactile_fxy_scale") or kwargs.get("tactile_fxy_scale", 40.0))),
-            "tactile_fz_scale": float(provenance.get("tactile_fz_scale", stage2_ckpt.get("tactile_fz_scale") or kwargs.get("tactile_fz_scale", 80.0))),
+            "tactile_fxy_scale": float(provenance.get("tactile_fxy_scale", stage2_ckpt.get("tactile_fxy_scale") or kwargs.get("tactile_fxy_scale", 20.0))),
+            "tactile_fz_scale": float(provenance.get("tactile_fz_scale", stage2_ckpt.get("tactile_fz_scale") or kwargs.get("tactile_fz_scale", 160.0))),
             "tactile_clip": float(kwargs.get("tactile_clip", 3.0)),
         })
     elif actor_first is not None and hasattr(actor_first, "shape"):
