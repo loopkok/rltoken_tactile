@@ -46,7 +46,7 @@ WRIST_FOURCC="${WRIST_FOURCC:-}"
 DISPLAY_DATA="${DISPLAY_DATA:-false}"
 PUSH_TO_HUB="${PUSH_TO_HUB:-false}"
 RESUME="${RESUME:-false}"
-TASK="${TASK:-Insert the test tube into the rack}"
+TASK="${TASK:-Pick up the black test tube and insert it into the hole in the white rack}"
 DATASET_ROOT="${DATASET_ROOT:-}"
 
 if [ "${SMOKE:-0}" = "1" ]; then

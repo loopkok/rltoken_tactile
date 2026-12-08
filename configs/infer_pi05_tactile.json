@@ -16,7 +16,7 @@
   // Tip: all 4 USB serial devices (2 arms + 2 Paxini) share CH343 VID:PID 1a86:55d3.
   // On Linux prefer /dev/serial/by-id/... paths for follower/leader to prevent ACM drift;
   // Paxini sensors resolve automatically by hardware serial_number in tactile_config.
-  "task": "Insert the test tube into the rack",
+  "task": "Pick up the black test tube and insert it into the hole in the white rack",
   "follower_port": "/dev/ttyACM0",                  // e.g. /dev/serial/by-id/usb-1a86_USB_Single_Serial_5AB0180255-if00
   "leader_port": "/dev/ttyACM1",                    // e.g. /dev/serial/by-id/usb-1a86_USB_Single_Serial_5AB0180084-if00
   "follower_id": "so101_follower",

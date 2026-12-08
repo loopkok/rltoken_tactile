@@ -4,7 +4,7 @@
 > **代码基线**：`RL-Token-Pi05-open` commit `e3c1f45`  
 > **参考论文**：*RL Token: Bootstrapping Online RL with Vision-Language-Action Models*（arXiv:2604.23073v2）  
 > **目标硬件**：SO-101 机械臂（6 自由度：5 关节 + 1 夹爪）+ 2× 帕西尼 Paxini MC-M2020-Elite（3×3×3D 力触觉阵列）  
-> **典型任务**：接触密集型精细操作——试管抓取与插架（`"Insert the test tube into the rack"`）
+> **典型任务**：接触密集型精细操作——试管抓取与插架（`"Pick up the black test tube and insert it into the hole in the white rack"`）
 
 ---
 
@@ -410,7 +410,7 @@ lerobot-record \
   --teleop.id=so101_leader \
   --dataset.repo_id=local/so101_test_tube_tactile \
   --dataset.num_episodes=60 \
-  --dataset.single_task="Insert the test tube into the rack"
+  --dataset.single_task="Pick up the black test tube and insert it into the hole in the white rack"
 ```
 
 采集完成后快速抽检 `meta/info.json`，确认包含 `observation.tactile`（shape `[54]`）与 `observation.tactile_physics`（shape `[16]`），且 `observation.state` 仍为 `[6]`。
