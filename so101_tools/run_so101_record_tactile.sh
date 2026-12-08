@@ -143,12 +143,17 @@ WRIST_SPEC="type: opencv, index_or_path: $WRIST_CAM, width: 640, height: 480, fp
 CAMERAS_ARG="{top: {$TOP_SPEC}, wrist: {$WRIST_SPEC}}"
 
 EXTRA_DATASET_ARGS=()
+if [ "$RESUME" = "true" ] && [ -z "$DATASET_ROOT" ]; then
+    # LeRobotDataset.resume() requires an explicit --dataset.root directory.
+    DATASET_ROOT="${HF_LEROBOT_HOME:-$HOME/.cache/huggingface/lerobot}/${REPO_ID}"
+fi
 [ -n "$DATASET_ROOT" ] && EXTRA_DATASET_ARGS+=("--dataset.root=$DATASET_ROOT")
 [ "$RESUME" = "true" ] && EXTRA_DATASET_ARGS+=("--resume=true")
 
 # ---------- 4. Launch ----------
 echo "==> Recording summary"
 echo "    repo_id       : $REPO_ID"
+[ -n "$DATASET_ROOT" ] && echo "    dataset_root  : $DATASET_ROOT"
 echo "    task          : $TASK"
 echo "    episodes      : $NUM_EPISODES  (${EPISODE_TIME_S}s ep / ${RESET_TIME_S}s reset @ ${FPS} fps)"
 echo "    tactile       : ${TACTILE_CFG:-OFF}"

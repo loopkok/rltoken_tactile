@@ -495,6 +495,9 @@ def record(
         with VideoEncodingManager(dataset):
             recorded_episodes = 0
             while recorded_episodes < cfg.dataset.num_episodes and not events["stop_recording"]:
+                # Discard stray 'n'/'r' keypresses buffered during the previous episode's video encoding.
+                events["exit_early"] = False
+                events["rerecord_episode"] = False
                 episode_index = dataset.num_episodes
                 log_say(f"Recording episode {episode_index}", cfg.play_sounds)
                 record_loop(
@@ -542,6 +545,13 @@ def record(
                     events["exit_early"] = False
                     dataset.clear_episode_buffer()
                     timer.log_episode_summary("discarded episode")
+                    timer.restart()
+                    continue
+
+                ep_buf = getattr(dataset, "episode_buffer", None)
+                if ep_buf is not None and ep_buf.get("size", 0) == 0:
+                    logging.warning("Skipping empty episode %s (0 frames captured).", episode_index)
+                    events["exit_early"] = False
                     timer.restart()
                     continue
 
