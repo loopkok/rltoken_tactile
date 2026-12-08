@@ -273,14 +273,14 @@ def test_visuo_tactile_critical_phase_classifier_and_detector(tmp_path):
     _ensure_repo_paths()
     from lerobot.policies.pi05_rlt.critical import CriticalPhaseClassifier, CriticalPhaseDetector
 
-    # Pure-vision compatibility
+    # Pure-vision compatibility (2-class cross-entropy logits: (B, 2))
     vis_clf = CriticalPhaseClassifier(z_dim=16, proprio_dim=6, hidden_dim=32)
-    assert vis_clf(torch.randn(2, 16), torch.randn(2, 6)).shape == (2,)
+    assert vis_clf(torch.randn(2, 16), torch.randn(2, 6)).shape == (2, 2)
 
     # Visuo-tactile classifier + detector
     vt_clf = CriticalPhaseClassifier(z_dim=16, proprio_dim=6, hidden_dim=32, tactile_dim=54)
     logits = vt_clf(torch.randn(2, 16), torch.randn(2, 6), torch.randn(2, 54))
-    assert logits.shape == (2,)
+    assert logits.shape == (2, 2)
 
     ckpt_path = tmp_path / "vt_crit.pt"
     torch.save({
@@ -320,6 +320,9 @@ def test_transition_schema_and_export_helpers_tactile():
         next_proprio=np.zeros(6, dtype=np.float32),
         next_ref_chunk=np.zeros((10, 6), dtype=np.float32),
         done=False,
+        source=0,
+        source_chunk=np.zeros(10, dtype=np.uint8),
+        collection_phase="online",
     )
     t_vis = Transition(**base_kwargs).to_numpy()
     assert len(t_vis) == 18

@@ -13,15 +13,21 @@
   "stats_path": "",
 
   // ── Task and hardware ──────────────────────────────────────────────
+  // Tip: all 4 USB serial devices (2 arms + 2 Paxini) share CH343 VID:PID 1a86:55d3.
+  // On Linux prefer /dev/serial/by-id/... paths for follower/leader to prevent ACM drift;
+  // Paxini sensors resolve automatically by hardware serial_number in tactile_config.
   "task": "Insert the test tube into the rack",
-  "follower_port": "/dev/ttyACM0",                  // macOS: /dev/cu.usbmodem...
-  "leader_port": "/dev/ttyACM1",
+  "follower_port": "/dev/ttyACM0",                  // e.g. /dev/serial/by-id/usb-1a86_USB_Single_Serial_5AB0180255-if00
+  "leader_port": "/dev/ttyACM1",                    // e.g. /dev/serial/by-id/usb-1a86_USB_Single_Serial_5AB0180084-if00
   "follower_id": "so101_follower",
   "leader_id": "so101_leader",
   "camera_names": ["top", "wrist"],
   "cameras": {
-    "top":   { "type": "opencv", "index_or_path": 0, "width": 640, "height": 480, "fps": 30, "fourcc": "MJPG", "warmup_s": 3 },
-    "wrist": { "type": "opencv", "index_or_path": 1, "width": 640, "height": 480, "fps": 30, "fourcc": "MJPG", "warmup_s": 3 }
+    // Note: on the SO-101 icspring wrist camera (/dev/cam_wrist -> /dev/video2), MJPG 640x480
+    // ONLY supports 60 fps and raises RuntimeError if fps=30 is requested with fourcc="MJPG".
+    // Use "YUYV" (or omit fourcc) for 30 fps, or set fps=60 if you specifically need MJPG.
+    "top":   { "type": "opencv", "index_or_path": "/dev/cam_top",   "width": 640, "height": 480, "fps": 30, "fourcc": "MJPG", "warmup_s": 3 },
+    "wrist": { "type": "opencv", "index_or_path": "/dev/cam_wrist", "width": 640, "height": 480, "fps": 30, "fourcc": "YUYV", "warmup_s": 3 }
   },
   "camera_map": {
     "top": "observation.images.top",

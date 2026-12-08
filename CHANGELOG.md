@@ -6,6 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.1.1] - 2026-12-08
+
+### Added
+
+- `so101_tools/run_so101_teleop_headless.sh`: Headless SO-101 teleoperation launcher with optional `TACTILE_CFG` (enabled by default using `configs/tactile_paxini_so101.json`; pass `TACTILE_CFG=""` or `none` to disable), stable `/dev/serial/by-id` and `/dev/cam_*` auto-detection with fallback, orphan Rerun cleanup, and 3-retry camera preflight.
+- `so101_tools/run_so101_record_tactile.sh`: One-click headless LeRobot tactile dataset recording launcher with `SMOKE=1` shortcut (timestamped 1-episode 15 s smoke test) and full env-var overrides.
+
+### Fixed
+
+- `tests/test_paxini_tactile.py`: Fixed 2 unit-test assertions verified against real PyTorch (`2.11.0+cpu`): `CriticalPhaseClassifier` 2-class logit shape `(2, 2)` and required `Transition` fields (`source`, `source_chunk`, `collection_phase`).
+- `configs/infer_pi05_tactile.json` & `configs/stage2_pi05_tactile.json`: Switched wrist camera `fourcc` to `"YUYV"` at `30 fps` (the `icspring camera` wrist device only supports `60 fps` under `MJPG 640x480` and fails with `RuntimeError` if `MJPG` + `30 fps` is requested) and defaulted camera paths to `/dev/cam_top` and `/dev/cam_wrist` with `by-id` serial tips.
+
+---
+
 ## [0.1.0] - 2026-12-08
 
 Initial public import based on upstream `Zhengsw03/RL-Token-Pi05-open` (commit `e3c1f45`, implementing *RL Token: Bootstrapping Online RL with Vision-Language-Action Models*, arXiv:2604.23073v2) with end-to-end, strictly backward-compatible (`use_tactile=False` by default) **dual-finger Paxini MC-M2020-Elite (3×3×3D) tactile integration** for SO-101 contact-rich insertion tasks (calibrated on test-tube grasping & rack insertion).

@@ -14,15 +14,17 @@
   "stats_path": "/path/to/dataset/meta/stats.json",
 
   // ── 2. Task & hardware ─────────────────────────────────────────────
+  // Tip: prefer /dev/serial/by-id/... on Linux because all 4 devices share CH343 1a86:55d3.
+  // For the icspring wrist camera, keep YUYV (or omit fourcc) at 30 fps; MJPG 640x480 is 60 fps only.
   "task": "Insert the test tube into the rack",
-  "follower_port": "/dev/ttyACM0",                  // macOS: /dev/cu.usbmodem...
-  "leader_port": "/dev/ttyACM1",
+  "follower_port": "/dev/ttyACM0",                  // e.g. /dev/serial/by-id/usb-1a86_USB_Single_Serial_5AB0180255-if00
+  "leader_port": "/dev/ttyACM1",                    // e.g. /dev/serial/by-id/usb-1a86_USB_Single_Serial_5AB0180084-if00
   "follower_id": "so101_follower",
   "leader_id": "so101_leader",
   "camera_names": ["top", "wrist"],
   "cameras": {
-    "top":   { "type": "opencv", "index_or_path": 0, "width": 640, "height": 480, "fps": 30 },
-    "wrist": { "type": "opencv", "index_or_path": 1, "width": 640, "height": 480, "fps": 30 }
+    "top":   { "type": "opencv", "index_or_path": "/dev/cam_top",   "width": 640, "height": 480, "fps": 30, "fourcc": "MJPG" },
+    "wrist": { "type": "opencv", "index_or_path": "/dev/cam_wrist", "width": 640, "height": 480, "fps": 30, "fourcc": "YUYV" }
   },
   "camera_map": {
     "top": "observation.images.top",
