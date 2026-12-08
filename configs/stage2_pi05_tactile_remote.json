@@ -1,0 +1,122 @@
+{
+  // ═══════════════════════════════════════════════════════════════════
+  //  Remote Stage-2 Online RL config (SO-101 robot host 192.168.50.3)
+  //  Frozen π0.5 + Stage-1 RLTokenEncoder run on remote RTX 3090 via SSH -L tunnel
+  //  (~30 ms p50 network RTT for 2x 224x224 JPEG Q=95 -> z_rl + ref_chunk).
+  //  Local 8-core CPU host runs 30 Hz control, 100 Hz dual Paxini tactile,
+  //  hard peak-Fz safety shield (215), leader HIL takeover, replay journal,
+  //  and async TD3 Actor/Critic learner (~76 ms/update @ bs=128 ≈ 13 updates/s).
+  //
+  //  Usage:
+  //    1) Start rlt_remote_server.py WITH --rlt_checkpoint on 180.163.75.205
+  //    2) On 192.168.50.3: bash so101_tools/run_remote_tunnel.sh
+  //    3) python scripts/train_rlt_stage2_pi05.py --config configs/stage2_pi05_tactile_remote.json
+  //  Keep "dry_run": true for the first preflight check, then set to false.
+  // ═══════════════════════════════════════════════════════════════════
+
+  // ── 1. Remote GPU π0.5 + Stage-1 server (via SSH -L tunnel) ────────
+  "remote_pi05_url": "tcp://127.0.0.1:18090",
+  "remote_timeout_s": 5.0,
+  "remote_jpeg_quality": 95,
+  "remote_max_consecutive_errors": 3,
+
+  // Local checkpoint paths are optional in remote mode; provenance comes from server hello.
+  "pi05_path": "",
+  "rlt_checkpoint": "",
+  "tokenizer_path": "",
+  "stats_path": "",                   // auto-inherited from GPU server hello (exact quantile & provenance parity); set local path to override
+
+  // ── 2. Task & verified SO-101 hardware (192.168.50.3) ──────────────
+  "task": "Pick up the black test tube and insert it into the hole in the white rack",
+  "follower_port": "/dev/serial/by-id/usb-1a86_USB_Single_Serial_5AB0180255-if00",
+  "leader_port": "/dev/serial/by-id/usb-1a86_USB_Single_Serial_5AB0180084-if00",
+  "follower_id": "so101_follower",
+  "leader_id": "so101_leader",
+  "camera_names": ["top", "wrist"],
+  "cameras": {
+    "top":   { "type": "opencv", "index_or_path": "/dev/cam_top",   "width": 640, "height": 480, "fps": 30, "fourcc": "MJPG", "warmup_s": 3 },
+    "wrist": { "type": "opencv", "index_or_path": "/dev/cam_wrist", "width": 640, "height": 480, "fps": 30, "fourcc": "YUYV", "warmup_s": 3 }
+  },
+  "camera_map": {
+    "top": "observation.images.top",
+    "wrist": "observation.images.wrist"
+  },
+
+  // ── 3. Dual-finger Paxini tactile modality (v0.1.2 calibrated) ─────
+  "use_tactile": true,
+  "tactile_config": "configs/tactile_paxini_so101.json",
+  "tactile_dim": 54,
+  "tactile_embed_dim": 64,
+  "tactile_fusion": "gated",
+  "tactile_dropout": 0.1,
+  "tactile_fxy_scale": 20.0,
+  "tactile_fz_scale": 160.0,
+  "tactile_tare_between_episodes": true,
+
+  // Contact-adaptive BC beta(tau) (HIL steps always retain full beta_max)
+  "contact_adaptive_bc": true,
+  "contact_bc_min": 3.0,
+  "contact_imbalance_baseline": 42.0,
+  "contact_imbalance_scale": 25.0,
+  "contact_bc_gamma": 1.0,
+
+  // Local hard safety shield (executes on 192.168.50.3 with <1 ms latency)
+  "tactile_max_peak_fz": 215.0,
+  "tactile_overload_peak_fz": 185.0,
+  "tactile_overload_penalty": 0.0,
+
+  // ── 4. RTC real-time chunked inference ─────────────────────────────
+  "rtc_enabled": false,
+  "rtc_execution_horizon": 10,
+  "actor_residual_scale": 0.0,
+
+  // ── 5. Control & episode pacing ────────────────────────────────────
+  "policy_fixed_std": 0.05,
+  "control_fps": 30.0,
+  "steps_per_episode": 1000,
+  "max_episodes": 1000,
+  "warmup_episodes": 20,
+  "actor_start_updates": 1000,
+  "replan_every_window": true,
+  "actor_execution_steps": 10,
+  "reset_between_episodes": true,
+  "manual_positioning": false,
+
+  // ── 6. RL algorithm (batch_size=128 tuned for local 8-core CPU) ────
+  "reference_dropout": 0.5,
+  "delta_weight": 0.0,
+  "utd_ratio": 5,
+  "critic_per_actor": 2,
+  "online_q_weight": 1.0,
+  "learner_warmup_updates": 0,
+  "batch_size": 128,
+  "buffer_capacity": 100000,
+
+  // ── 7. Network architecture ────────────────────────────────────────
+  "actor_hidden_dim": 256,
+  "actor_num_layers": 2,
+  "critic_hidden_dim": 256,
+  "critic_num_layers": 2,
+
+  // ── 8. Human-in-the-loop (HIL) & rewards ───────────────────────────
+  "intervention_reward_bonus": 0.0,
+  "leader_hil_min_dwell_s": 2.0,
+  "intervention_release_frames": 60,
+
+  // ── 9. Critical phase & automatic visuo-tactile detection ──────────
+  "critical_frames_dir": "",
+  "save_critical_frames": true,
+  "auto_critical": false,
+  "critical_classifier": "",          // copy critical_clf_vt.pt locally if using auto_critical=true
+  "auto_critical_threshold_on": 0.5,
+  "auto_critical_threshold_off": 0.35,
+  "auto_critical_smooth_steps": 5,
+  "auto_critical_override_cooldown": 3.0,
+
+  // ── 10. Output & run mode ──────────────────────────────────────────
+  "output_dir": "outputs/rlt_stage2_tactile_remote",
+  "resume_from": "",
+  "device": "cpu",                    // local Actor/Critic on 192.168.50.3 CPU
+  "dry_run": true,
+  "display_data": false
+}

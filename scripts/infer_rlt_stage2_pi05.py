@@ -1027,11 +1027,19 @@ def parse_args():
     parser = argparse.ArgumentParser(description="RLT Stage 2: Online RL on SO-101 with Intervention (π0.5)")
     parser.add_argument("--config", type=str, default=None,
                         help="JSON config file; explicit CLI arguments override its values")
-    # Model paths
-    parser.add_argument("--pi05_path", type=str, required=True,
-                        help="Path to pretrained π0.5 checkpoint")
-    parser.add_argument("--rlt_checkpoint", type=str, required=True,
-                        help="Path to Stage 1 RLT encoder-decoder checkpoint")
+    # Model paths (optional locally when --remote_pi05_url is set)
+    parser.add_argument("--pi05_path", type=str, default="",
+                        help="Path to pretrained π0.5 checkpoint (required unless --remote_pi05_url is set)")
+    parser.add_argument("--rlt_checkpoint", type=str, default="",
+                        help="Path to Stage 1 RLT encoder-decoder checkpoint (required unless --remote_pi05_url is set)")
+    parser.add_argument("--remote_pi05_url", type=str, default="",
+                        help="Optional remote π0.5 (+ Stage-1) GPU server URL, e.g. 'tcp://127.0.0.1:18090' over SSH -L tunnel.")
+    parser.add_argument("--remote_timeout_s", type=float, default=5.0,
+                        help="Per-RPC socket timeout in seconds when using --remote_pi05_url.")
+    parser.add_argument("--remote_jpeg_quality", type=int, default=95,
+                        help="Client-side JPEG quality (1-100, or 0 for raw RGB) after 224x224 resize_with_pad.")
+    parser.add_argument("--remote_max_consecutive_errors", type=int, default=3,
+                        help="Consecutive remote RPC errors (holding pose each time) before shutting down cleanly.")
     parser.add_argument("--tokenizer_path", type=str, default="",
                         help="Local path to PaliGemma tokenizer")
     parser.add_argument("--stats_path", type=str, default=None,
@@ -1324,10 +1332,19 @@ def main():
     # This script never learns: no replay, no updates, no training checkpoints.
     # Episodes restart at 1, and dataset recording uses episode_index from 0.
     args.inference_only = True
-    if not args.resume_from:
+    remote_url = str(getattr(args, "remote_pi05_url", "") or "").strip()
+    if not remote_url:
+        if not args.pi05_path:
+            raise ValueError("--pi05_path is required unless --remote_pi05_url is set.")
+        if not args.rlt_checkpoint:
+            raise ValueError("--rlt_checkpoint is required unless --remote_pi05_url is set.")
+    if args.remote_max_consecutive_errors < 1:
+        raise ValueError("--remote_max_consecutive_errors must be at least 1.")
+    if not args.resume_from and not args.vla_only:
         raise ValueError(
             "the deployment script requires a trained Stage 2 actor checkpoint: pass "
-            "--actor_checkpoint (also accepted as --resume_from, or as the config key 'resume_from')"
+            "--actor_checkpoint (also accepted as --resume_from, or as the config key 'resume_from'), "
+            "or pass --vla_only for pure-VLA evaluation"
         )
     if args.control_fps <= 0:
         raise ValueError("--control_fps must be positive.")
@@ -1363,10 +1380,10 @@ def main():
         )
     if args.delta_weight < 0 or not math.isfinite(args.delta_weight):
         raise ValueError("--delta_weight must be >= 0 (0 = paper-aligned, no smoothness loss).")
-    if args.inference_only and not args.resume_from:
+    if args.inference_only and not args.resume_from and not args.vla_only:
         raise ValueError(
             "--inference_only requires an actor checkpoint (--actor_checkpoint / --resume_from / "
-            "the 'resume_from' config key)."
+            "the 'resume_from' config key) unless --vla_only is set."
         )
     # The deployment script also allows --vla_only (pure-VLA control run with the Actor disabled)
     if args.display_fps <= 0 or not math.isfinite(args.display_fps):
@@ -1379,8 +1396,11 @@ def main():
     logger.info("STAGE 2 DEPLOY / INFERENCE PARAMETERS (inference only, no learning)")
     logger.info("=" * 78)
     logger.info("Model / data:")
-    logger.info("  pi05_path       = %s", args.pi05_path)
-    logger.info("  rlt_checkpoint  = %s", args.rlt_checkpoint)
+    logger.info("  pi05_path       = %s", args.pi05_path or "(remote)")
+    logger.info("  rlt_checkpoint  = %s", args.rlt_checkpoint or "(remote/none)")
+    if remote_url:
+        logger.info("  remote_pi05_url = %s (timeout=%.1fs, jpeg_q=%d, max_err=%d)",
+                    remote_url, args.remote_timeout_s, args.remote_jpeg_quality, args.remote_max_consecutive_errors)
     logger.info("  actor_checkpoint= %s", args.resume_from)
     logger.info("  critical_clf    = %s", args.critical_classifier)
     logger.info("  tokenizer       = %s", args.tokenizer_path)
@@ -1454,7 +1474,11 @@ def main():
             logger.info("Detailed logs -> %s (console shows warnings and prompts only)", output_dir / "train.log")
         except OSError as _exc:
             logger.warning("Could not open train.log: %s", _exc)
-    device = torch.device(args.device)
+    if remote_url and str(args.device).startswith("cuda") and not torch.cuda.is_available():
+        logger.warning("Remote mode on CPU-only host: overriding device=%r -> 'cpu'.", args.device)
+        device = torch.device("cpu")
+    else:
+        device = torch.device(args.device)
     logger.info(f"Device: {device}")
     logger.info(
         "Episode reset: enabled=%s | steps=%s | dt=%.2fs | tolerance=%.2f° | passes=%s",
@@ -1463,54 +1487,10 @@ def main():
     )
     logger.info("Press 'e' for EMERGENCY STOP, 'q' for graceful quit, 'f' to finish the episode early. Move the leader to request HIL.")
 
-    # ── Load frozen π0.5 ─────────────────────────────────────────────
-    logger.info(f"Loading π0.5 from {args.pi05_path}...")
-    from lerobot.policies.pi05.modeling_pi05 import PI05Policy
-    from lerobot.policies.pi05_rlt.vla_compat import (
-        extract_embeddings as extract_pi05_embeddings,
-    )
-
-    pi05_path = Path(args.pi05_path).expanduser()
-    if not (pi05_path / "config.json").is_file() or not (pi05_path / "model.safetensors").is_file():
-        raise FileNotFoundError(f"Incomplete PI0.5 checkpoint: {pi05_path}")
-    tokenizer_name = resolve_tokenizer_path(pi05_path, args.tokenizer_path)
-    logger.info("Resolved tokenizer provenance: %s", tokenizer_name)
-
-    # Load policy via from_pretrained so input_features values are parsed into
-    # PolicyFeature objects (with .type), then take config from the policy.
-    # Going PI05Config(**config_dict) leaves them as plain dicts and breaks
-    # downstream .image_features / .action_feature; PI05Config.from_pretrained
-    # fails because config.json keeps a "type" field not in the dataclass.
-    pi05_policy = PI05Policy.from_pretrained(pretrained_name_or_path=args.pi05_path)
-    pi05_config = pi05_policy.config
-
-    from lerobot.configs.types import RTCAttentionSchedule
-    from lerobot.policies.rtc.configuration_rtc import RTCConfig
-
-    pi05_config.rtc_config = RTCConfig(
-        enabled=args.rtc_enabled and args.rtc_execution_horizon > 0,
-        prefix_attention_schedule=RTCAttentionSchedule(args.rtc_prefix_attention_schedule),
-        execution_horizon=max(args.rtc_execution_horizon, 1),  # Min 1 for config validation
-        max_guidance_weight=args.rtc_max_guidance_weight,
-    )
-    pi05_policy.config = pi05_config
-    pi05_policy.init_rtc_processor()
-    pi05_policy.to(device)
-    pi05_policy.eval()
-    for p in pi05_policy.parameters():
-        p.requires_grad = False
-
-    checkpoint_image_features = [
-        k for k in pi05_config.input_features
-        if k.startswith("observation.images.")
-    ]
-    logger.info("Checkpoint image features: %s", checkpoint_image_features)
-    logger.info("π0.5 loaded and frozen with official processor pipeline.")
-
-    # ── Load RLT encoder (frozen from Stage 1) ─────────────────────────
-    logger.info(f"Loading RLT encoder from {args.rlt_checkpoint}...")
+    # ── Load frozen π0.5 + Stage-1 encoder (local OR remote GPU server) ───
     from lerobot.policies.pi05_rlt.configuration_pi05_rlt import PI05RLTConfig
     from lerobot.policies.pi05_rlt.modeling_pi05_rlt import RLTokenEncoder, RLTChunkActor
+    from rlt_remote_pi05 import RemotePI05Client, RemotePI05Error
 
     tactile_config_path = args.tactile_config.strip() if isinstance(args.tactile_config, str) else ""
     ckpt_is_vt_actor = (
@@ -1538,19 +1518,108 @@ def main():
             tactile_hw_cfg.normalization.taxel_fz_scale, tactile_hw_cfg.safety.max_peak_fz,
         )
 
-    rlt_checkpoint_path = Path(args.rlt_checkpoint).expanduser()
-    if not rlt_checkpoint_path.is_file():
-        raise FileNotFoundError(f"RLT checkpoint does not exist: {rlt_checkpoint_path}")
-    ckpt = torch.load(rlt_checkpoint_path, map_location=device, weights_only=False)
-    ckpt_arch = ckpt.get("rlt_architecture")
-    if ckpt_arch not in ("paper_v1", "vt_paper_v1") or not ckpt.get("image_only", False):
-        raise ValueError(
-            "Deployment requires a paper_v1 or vt_paper_v1 image-only Stage 1 checkpoint; retrain legacy checkpoints."
+    remote_client: RemotePI05Client | None = None
+    remote_mode = ""
+    pi05_policy = None
+    pi05_config = None
+    extract_pi05_embeddings = None
+    encoder = None
+    pi05_path: Path | None = None
+    rlt_checkpoint_path: Path | None = None
+
+    if remote_url:
+        logger.info("Connecting to remote π0.5 server at %s ...", remote_url)
+        remote_client = RemotePI05Client(
+            remote_url,
+            timeout_s=args.remote_timeout_s,
+            jpeg_quality=args.remote_jpeg_quality,
         )
-    saved_config = ckpt.get("config", {})
-    is_vt_stage1 = ckpt_arch == "vt_paper_v1" or bool(saved_config.get("tactile_stage1_fusion", False))
-    if is_vt_stage1 and not use_tactile:
-        raise ValueError("Stage 1 checkpoint is vt_paper_v1; pass --use_tactile and --tactile_config.")
+        remote_hello = remote_client.hello()
+        remote_mode = str(remote_hello.get("mode", "rlt"))
+        if remote_mode == "vla_only" and not args.vla_only:
+            remote_client.close()
+            raise ValueError(
+                "Remote server is running without a Stage-1 --rlt_checkpoint (mode='vla_only'); "
+                "pass --vla_only or restart rlt_remote_server.py with --rlt_checkpoint."
+            )
+        pi05_path_str = str(remote_hello.get("pi05_path", args.pi05_path or remote_url))
+        rlt_checkpoint_str = str(remote_hello.get("rlt_checkpoint", args.rlt_checkpoint or ""))
+        tokenizer_name = str(remote_hello.get("tokenizer_name", args.tokenizer_path or ""))
+        checkpoint_image_features = list(remote_hello.get("checkpoint_image_features", []))
+        saved_config = dict(remote_hello.get("stage1_config") or {})
+        is_vt_stage1 = bool(remote_hello.get("is_vt_stage1", False))
+        stage1_provenance = dict(remote_hello.get("stage1_provenance") or {})
+        checkpoint_digest = remote_hello.get("runtime_compatibility_digest")
+        if is_vt_stage1 and not use_tactile:
+            remote_client.close()
+            raise ValueError("Remote Stage 1 checkpoint is vt_paper_v1; pass --use_tactile and --tactile_config.")
+        logger.info(
+            "Remote server connected: mode=%s arch=%s features=%s res=%s chunk=%s dtype=%s",
+            remote_mode, remote_hello.get("rlt_architecture"), checkpoint_image_features,
+            remote_hello.get("image_resolution"), remote_hello.get("chunk_size"), remote_hello.get("dtype"),
+        )
+    else:
+        logger.info(f"Loading π0.5 from {args.pi05_path}...")
+        from lerobot.policies.pi05.modeling_pi05 import PI05Policy
+        from lerobot.policies.pi05_rlt.vla_compat import (
+            extract_embeddings as extract_pi05_embeddings,
+        )
+
+        pi05_path = Path(args.pi05_path).expanduser()
+        if not (pi05_path / "config.json").is_file() or not (pi05_path / "model.safetensors").is_file():
+            raise FileNotFoundError(f"Incomplete PI0.5 checkpoint: {pi05_path}")
+        tokenizer_name = resolve_tokenizer_path(pi05_path, args.tokenizer_path)
+        logger.info("Resolved tokenizer provenance: %s", tokenizer_name)
+
+        # Load policy via from_pretrained so input_features values are parsed into
+        # PolicyFeature objects (with .type), then take config from the policy.
+        # Going PI05Config(**config_dict) leaves them as plain dicts and breaks
+        # downstream .image_features / .action_feature; PI05Config.from_pretrained
+        # fails because config.json keeps a "type" field not in the dataclass.
+        pi05_policy = PI05Policy.from_pretrained(pretrained_name_or_path=args.pi05_path)
+        pi05_config = pi05_policy.config
+
+        from lerobot.configs.types import RTCAttentionSchedule
+        from lerobot.policies.rtc.configuration_rtc import RTCConfig
+
+        pi05_config.rtc_config = RTCConfig(
+            enabled=args.rtc_enabled and args.rtc_execution_horizon > 0,
+            prefix_attention_schedule=RTCAttentionSchedule(args.rtc_prefix_attention_schedule),
+            execution_horizon=max(args.rtc_execution_horizon, 1),  # Min 1 for config validation
+            max_guidance_weight=args.rtc_max_guidance_weight,
+        )
+        pi05_policy.config = pi05_config
+        pi05_policy.init_rtc_processor()
+        pi05_policy.to(device)
+        pi05_policy.eval()
+        for p in pi05_policy.parameters():
+            p.requires_grad = False
+
+        checkpoint_image_features = [
+            k for k in pi05_config.input_features
+            if k.startswith("observation.images.")
+        ]
+        logger.info("Checkpoint image features: %s", checkpoint_image_features)
+        logger.info("π0.5 loaded and frozen with official processor pipeline.")
+
+        logger.info(f"Loading RLT encoder from {args.rlt_checkpoint}...")
+        rlt_checkpoint_path = Path(args.rlt_checkpoint).expanduser()
+        if not rlt_checkpoint_path.is_file():
+            raise FileNotFoundError(f"RLT checkpoint does not exist: {rlt_checkpoint_path}")
+        ckpt = torch.load(rlt_checkpoint_path, map_location=device, weights_only=False)
+        ckpt_arch = ckpt.get("rlt_architecture")
+        if ckpt_arch not in ("paper_v1", "vt_paper_v1") or not ckpt.get("image_only", False):
+            raise ValueError(
+                "Deployment requires a paper_v1 or vt_paper_v1 image-only Stage 1 checkpoint; retrain legacy checkpoints."
+            )
+        saved_config = ckpt.get("config", {})
+        is_vt_stage1 = ckpt_arch == "vt_paper_v1" or bool(saved_config.get("tactile_stage1_fusion", False))
+        if is_vt_stage1 and not use_tactile:
+            raise ValueError("Stage 1 checkpoint is vt_paper_v1; pass --use_tactile and --tactile_config.")
+        pi05_path_str = str(pi05_path.resolve())
+        rlt_checkpoint_str = str(rlt_checkpoint_path.resolve())
+        stage1_provenance = reconstruct_stage1_provenance(ckpt, rlt_checkpoint_path)
+        checkpoint_digest = ckpt.get("runtime_compatibility_digest")
 
     saved_prov = (resume_checkpoint.get("runtime_provenance") or {}) if resume_checkpoint is not None else {}
     resolved_tac_dim = int(saved_prov.get("tactile_dim", resume_checkpoint.get("tactile_dim") or args.tactile_dim)) if (use_tactile and resume_checkpoint is not None) else int(args.tactile_dim)
@@ -1621,19 +1690,26 @@ def main():
                 f"RLT checkpoint {field}={saved_config[field]} does not match Stage 2 "
                 f"config {getattr(rlt_config, field)}."
             )
-    encoder = RLTokenEncoder(rlt_config).to(device)
-    encoder.load_state_dict(ckpt["encoder_state_dict"])
-    encoder.eval()
-    for p in encoder.parameters():
-        p.requires_grad = False
-    logger.info("RLT encoder loaded and frozen (arch=%s, use_tactile=%s).", rlt_config.rlt_architecture, use_tactile)
+    if remote_client is None:
+        encoder = RLTokenEncoder(rlt_config).to(device)
+        encoder.load_state_dict(ckpt["encoder_state_dict"])
+        encoder.eval()
+        for p in encoder.parameters():
+            p.requires_grad = False
+        logger.info("RLT encoder loaded and frozen (arch=%s, use_tactile=%s).", rlt_config.rlt_architecture, use_tactile)
+        stats, stats_source = load_normalization_stats(pi05_path, args.stats_path)
+    else:
+        logger.info("RLT encoder hosted remotely on %s (mode=%s, arch=%s, use_tactile=%s).",
+                    remote_url, remote_mode, rlt_config.rlt_architecture, use_tactile)
+        if args.stats_path:
+            stats, stats_source = load_normalization_stats(Path("."), args.stats_path)
+        else:
+            stats = remote_hello["stats"]
+            stats_source = str(remote_hello.get("stats_source", f"remote:{remote_url}"))
 
-    # ── Load normalization stats (QUANTILES mode for π0.5) ──────────────
-    stats, stats_source = load_normalization_stats(pi05_path, args.stats_path)
-    stage1_provenance = reconstruct_stage1_provenance(ckpt, rlt_checkpoint_path)
     runtime_provenance = {
-        "pi05_path": str(pi05_path.resolve()),
-        "rlt_checkpoint": str(rlt_checkpoint_path.resolve()),
+        "pi05_path": pi05_path_str,
+        "rlt_checkpoint": rlt_checkpoint_str,
         "tokenizer": tokenizer_name,
         "stats_source": stats_source,
         "task": args.task,
@@ -1649,7 +1725,6 @@ def main():
         "stage1": stage1_provenance,
     }
     runtime_provenance["digest"] = canonical_digest(runtime_provenance)
-    checkpoint_digest = ckpt.get("runtime_compatibility_digest")
     if checkpoint_digest is not None and checkpoint_digest != runtime_provenance["digest"]:
         raise ValueError(
             "RLT checkpoint provenance is incompatible with this Stage 2 runtime: "
@@ -1710,19 +1785,20 @@ def main():
 
     # The inference script has no replay buffer / journal / training checkpoint
 
-    # Tokenizer is loaded and validated before any hardware objects are constructed.
-    from transformers import AutoTokenizer
-    tokenizer = AutoTokenizer.from_pretrained(tokenizer_name, trust_remote_code=True)
+    # Tokenizer is loaded and validated locally only when running π0.5 in-process.
+    if remote_client is None:
+        from transformers import AutoTokenizer
+        tokenizer = AutoTokenizer.from_pretrained(tokenizer_name, trust_remote_code=True)
 
-    def tokenize_prompt(prompt_text: str) -> tuple[torch.Tensor, torch.Tensor]:
-        tokenized = tokenizer(
-            prompt_text,
-            return_tensors="pt",
-            padding="max_length",
-            max_length=pi05_config.tokenizer_max_length,
-            truncation=True,
-        )
-        return tokenized["input_ids"].to(device), tokenized["attention_mask"].to(device).bool()
+        def tokenize_prompt(prompt_text: str) -> tuple[torch.Tensor, torch.Tensor]:
+            tokenized = tokenizer(
+                prompt_text,
+                return_tensors="pt",
+                padding="max_length",
+                max_length=pi05_config.tokenizer_max_length,
+                truncation=True,
+            )
+            return tokenized["input_ids"].to(device), tokenized["attention_mask"].to(device).bool()
 
     # ── Validate camera and hardware contracts ──────────────────────────
     from lerobot.cameras.opencv.configuration_opencv import OpenCVCameraConfig
@@ -1768,6 +1844,10 @@ def main():
     logger.info("Physical-to-checkpoint camera map: %s", camera_feature_map)
 
     if args.dry_run:
+        if remote_client is not None:
+            ping_ms = remote_client.ping()
+            logger.info("Remote π0.5 server ping OK (%.1f ms).", ping_ms)
+            remote_client.close()
         logger.info("Dry-run preflight succeeded; no serial ports or cameras were opened.")
         return
     if max_relative_target is None:
@@ -2087,14 +2167,19 @@ def main():
                     context,
                 )
 
-        # ── π0.5 official policy + processors ─────────────────────────────
-        from lerobot.policies.factory import make_pre_post_processors
-        from lerobot.policies.utils import prepare_observation_for_inference
+        # ── π0.5 official policy + processors (local OR remote TCP client) ─
+        preprocessor = None
+        prepare_observation_for_inference = None
+        if remote_client is None:
+            from lerobot.policies.factory import make_pre_post_processors
+            from lerobot.policies.utils import prepare_observation_for_inference
 
-        preprocessor, _postprocessor = make_pre_post_processors(
-            pi05_config,
-            pretrained_path=str(pi05_path),
-        )
+            preprocessor, _postprocessor = make_pre_post_processors(
+                pi05_config,
+                pretrained_path=str(pi05_path),
+            )
+
+        _remote_consec_errors = [0]
 
         def run_pi05_inference(
             obs: dict,
@@ -2104,6 +2189,29 @@ def main():
             inference_delay: int = 0,
             raw_actions_for_embedding: torch.Tensor | None = None,
         ) -> tuple[torch.Tensor, torch.Tensor]:
+            if remote_client is not None:
+                if remote_mode == "vla_only" and raw_actions_for_embedding is not None:
+                    # Pure-VLA server has no Stage-1 encoder: reuse cached chunk locally without RPC.
+                    cached = raw_actions_for_embedding.to(device=device, dtype=torch.float32)
+                    if cached.ndim == 2:
+                        cached = cached.unsqueeze(0)
+                    return cached, torch.zeros((cached.shape[0], rlt_config.rlt_hidden_dim), device=device, dtype=torch.float32)
+                tac_for_enc = obs_to_tactile_tensor(obs) if is_vt_stage1 else None
+                raw_out, z_out = remote_client.infer(
+                    obs,
+                    state_tensor,
+                    camera_feature_map=camera_feature_map,
+                    task=args.task,
+                    device=device,
+                    tactile_tensor=tac_for_enc,
+                    prev_chunk_left_over=prev_chunk_left_over,
+                    inference_delay=inference_delay,
+                    rtc_execution_horizon=args.rtc_execution_horizon if args.rtc_enabled else 0,
+                    raw_actions_for_embedding=raw_actions_for_embedding,
+                )
+                _remote_consec_errors[0] = 0
+                return raw_out, z_out
+
             # SO-101 follower returns per-joint floats and camera frames keyed by
             # physical camera name (e.g. "top", "wrist"). π0.5 expects features
             # keyed as in its config: "observation.images.top", etc. Use
@@ -2870,6 +2978,25 @@ def main():
                             obs, state_tensor,
                             raw_actions_for_embedding=cached_leftover,
                         )
+                except RemotePI05Error as exc:
+                    _remote_consec_errors[0] += 1
+                    logger.warning(
+                        "[REMOTE-WATCHDOG %d/%d] Remote π0.5 RPC failed (%s) -> holding follower pose.",
+                        _remote_consec_errors[0], args.remote_max_consecutive_errors, exc,
+                    )
+                    try:
+                        send_validated_action(state_tensor, "HOLD")
+                    except Exception:
+                        pass
+                    if _remote_consec_errors[0] >= args.remote_max_consecutive_errors:
+                        logger.error(
+                            "Exceeded --remote_max_consecutive_errors=%d; shutting down safely.",
+                            args.remote_max_consecutive_errors,
+                        )
+                        SHUTDOWN = True
+                        break
+                    time.sleep(min(0.25, target_dt * 3.0))
+                    continue
                 except (KeyError, ValueError, RuntimeError) as exc:
                     # Print the full stack: the message alone does not locate a tensor
                     # size mismatch (a "size of tensor a (50) must match tensor b (40)"
@@ -3271,6 +3398,15 @@ def main():
                 follower.disconnect()
             except Exception as exc:
                 logger.warning("Follower final disconnect failed: %s", exc)
+        if remote_client is not None:
+            summary = remote_client.latency_summary()
+            if summary is not None:
+                logger.info(
+                    "Remote π0.5 summary: calls=%d p50_rtt=%.1fms p95_rtt=%.1fms last_gpu=%.1fms mean_tx=%.1fKB mean_rx=%.1fKB",
+                    summary.count, summary.p50_rtt_ms, summary.p95_rtt_ms,
+                    summary.last_server_ms, summary.mean_tx_kb, summary.mean_rx_kb,
+                )
+            remote_client.close()
 
 
 if __name__ == "__main__":

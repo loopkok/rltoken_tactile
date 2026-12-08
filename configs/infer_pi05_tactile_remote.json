@@ -1,0 +1,135 @@
+{
+  // ═══════════════════════════════════════════════════════════════════
+  //  Remote Inference / Deployment config (SO-101 robot host 192.168.50.3)
+  //  π0.5 (+ Stage-1 RLTokenEncoder) runs on remote RTX 3090 via SSH -L tunnel.
+  //  Local CPU host keeps 30 Hz control, 100 Hz dual Paxini tactile, hard
+  //  peak-Fz safety shield (215), leader HIL takeover, and 640x480 recording.
+  //
+  //  1) On GPU host (180.163.75.205):
+  //       CUDA_VISIBLE_DEVICES=1 python scripts/rlt_remote_server.py \
+  //         --pi05_path /work/loopkok/outputs/pi05_merged_030000/pretrained_model \
+  //         --port 18090 --warmup
+  //     (Add --rlt_checkpoint /work/loopkok/outputs/rlt_stage1_vt/best_checkpoint.pt
+  //      when deploying full Stage-2 RL-Token + tactile.)
+  //  2) On robot host (192.168.50.3):
+  //       bash so101_tools/run_remote_tunnel.sh
+  //       python scripts/rlt_remote_server.py --probe tcp://127.0.0.1:18090
+  //     Pure SFT evaluation (no Stage-1 / Stage-2 needed):
+  //       python scripts/infer_rlt_stage2_pi05.py --config configs/infer_pi05_tactile_remote.json --vla_only
+  //     Full RL-Token + tactile deployment (set resume_from below):
+  //       python scripts/infer_rlt_stage2_pi05.py --config configs/infer_pi05_tactile_remote.json
+  //  Keep "dry_run": true for the first preflight check, then set to false.
+  // ═══════════════════════════════════════════════════════════════════
+
+  // ── Remote GPU π0.5 + Stage-1 server (via SSH -L tunnel) ───────────
+  "remote_pi05_url": "tcp://127.0.0.1:18090",
+  "remote_timeout_s": 5.0,
+  "remote_jpeg_quality": 95,
+  "remote_max_consecutive_errors": 3,
+
+  // Local paths are optional in remote mode; metadata & stats come from server hello.
+  "pi05_path": "",
+  "rlt_checkpoint": "",
+  "resume_from": "",                  // set to Stage-2 final_checkpoint.pt when NOT using --vla_only
+  "tokenizer_path": "",
+  "stats_path": "",                   // auto-inherited from GPU server hello (exact quantile parity); set local path to override
+
+  // ── Task and verified SO-101 hardware (192.168.50.3) ───────────────
+  "task": "Pick up the black test tube and insert it into the hole in the white rack",
+  "follower_port": "/dev/serial/by-id/usb-1a86_USB_Single_Serial_5AB0180255-if00",
+  "leader_port": "/dev/serial/by-id/usb-1a86_USB_Single_Serial_5AB0180084-if00",
+  "follower_id": "so101_follower",
+  "leader_id": "so101_leader",
+  "camera_names": ["top", "wrist"],
+  "cameras": {
+    "top":   { "type": "opencv", "index_or_path": "/dev/cam_top",   "width": 640, "height": 480, "fps": 30, "fourcc": "MJPG", "warmup_s": 3 },
+    "wrist": { "type": "opencv", "index_or_path": "/dev/cam_wrist", "width": 640, "height": 480, "fps": 30, "fourcc": "YUYV", "warmup_s": 3 }
+  },
+  "camera_map": {
+    "top": "observation.images.top",
+    "wrist": "observation.images.wrist"
+  },
+
+  // ── Dual-finger Paxini tactile modality (v0.1.2 calibrated) ────────
+  "use_tactile": true,
+  "tactile_config": "configs/tactile_paxini_so101.json",
+  "tactile_dim": 54,
+  "tactile_embed_dim": 64,
+  "tactile_fusion": "gated",
+  "tactile_fxy_scale": 20.0,
+  "tactile_fz_scale": 160.0,
+  "tactile_tare_between_episodes": true,
+  "tactile_max_peak_fz": 215.0,       // local hard ACTOR safety shield (ms response, never depends on network)
+
+  // ── Execution ──────────────────────────────────────────────────────
+  "control_fps": 30.0,
+  "steps_per_episode": 1500,
+  "max_episodes": 100,
+  "replan_every_window": false,       // smooth 50-step full-chunk VLA execution (1 RPC per 1.67s in vla_only)
+  "actor_execution_steps": 10,
+  "actor_execute_mean": true,
+  "actor_noise_std": 0.0,
+  "reset_between_episodes": true,
+  "manual_positioning": false,
+  "actor_max_relative_target": {
+    "shoulder_pan": 7.0, "shoulder_lift": 10.0, "elbow_flex": 8.0,
+    "wrist_flex": 8.0, "wrist_roll": 4.0, "gripper": 7.0
+  },
+  "observation_retries": 8,
+  "observation_retry_delay_s": 0.5,
+  "camera_preflight_retries": 6,
+  "camera_preflight_delay_s": 0.5,
+
+  // ── Human takeover (HIL) ───────────────────────────────────────────
+  "leader_mirror": false,
+  "leader_mirror_torque_limit": 0.4,
+  "leader_hil_min_dwell_s": 2.0,
+  "intervention_release_frames": 60,
+  "intervention_reward_bonus": 0.0,
+
+  // ── Critical phase ─────────────────────────────────────────────────
+  "auto_critical": false,
+  "critical_classifier": "",
+  "actor_critical_delay_steps": 15,
+  "auto_critical_threshold_on": 0.75,
+  "auto_critical_threshold_off": 0.45,
+  "auto_critical_smooth_steps": 4,
+  "auto_critical_min_on_chunks": 3,
+  "auto_critical_start_delay_steps": 60,
+  "auto_critical_once": true,
+  "auto_critical_override_cooldown": 3.0,
+  "save_critical_frames": true,
+  "critical_frames_dir": "",
+
+  // ── Rollout recording (keeps local 640x480 + tactile 54D/16D) ──────
+  "record_dataset": false,
+  "record_repo_id": "local/so101_tactile_deploy_rollouts",
+  "record_root": "",
+  "record_task": "",
+  "record_videos": true,
+  "record_hil_steps": true,
+  "record_streaming_encoding": true,
+  "record_encoder_threads": 2,
+
+  // ── Rate / hidden size: must match checkpoint ──────────────────────
+  "policy_fixed_std": 0.05,
+  "actor_hidden_dim": 256,
+  "actor_num_layers": 2,
+  "critic_hidden_dim": 256,
+  "critic_num_layers": 2,
+  "reference_dropout": 0.5,
+  "delta_weight": 0.0,
+  "online_bc_weight": 10.0,
+  "actor_residual_scale": 0.0,
+
+  // ── Output, scoring and run mode ───────────────────────────────────
+  "output_dir": "outputs/rlt_deploy_tactile_remote",
+  "save_debug_obs": false,
+  "inference_score": true,
+  "device": "cpu",                    // local Actor runs in ~1.3 ms on 192.168.50.3 CPU
+  "dry_run": true,
+  "display_data": false,
+  "display_fps": 30.0,
+  "display_session_name": "rlt_deploy_tactile",
+  "display_compressed_images": true
+}
