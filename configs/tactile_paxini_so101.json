@@ -1,0 +1,55 @@
+{
+  // Calibrated dual Paxini MC-M2020-Elite (3x3, 3D force) configuration for SO-101.
+  // Hardware serial numbers are resolved first so port renumbering (macOS /dev/cu.usbmodem*
+  // or Linux /dev/ttyACM*) never swaps left/right fingers or collides with SO-101 arms.
+  "model": "paxini_mc_m2020_elite",
+  "sensor_id": 1,
+  "baudrate": 921600,
+  "poll_hz": 100.0,
+  "history_len": 4,
+  "max_age_s": 0.25,
+  "deadzone": 0.0,          // Keep 0.0 for RL features so micro-contact at tube/rim touch is preserved
+  "contact_fz_thresh": 2.0,
+  "scale_xy": 1.0,          // Set to datasheet N/LSB (e.g. 0.1) if calibrated Newtons are desired
+  "scale_z": 1.0,
+
+  "left": {
+    "port": "/dev/cu.usbmodem5AA90258581",
+    "serial_number": "5AA9025858",
+    "rot90": 1,
+    "flip_x": false,
+    "flip_y": false,
+    "invert_fx": false,
+    "invert_fy": false,
+    // Set true only if rubbing along +X/+Y shows shear arrows are rotated 90 deg relative to the pad grid.
+    "rotate_shear_with_rot90": false
+  },
+  "right": {
+    "port": "/dev/cu.usbmodem5AA90261041",
+    "serial_number": "5AA9026104",
+    "rot90": 1,
+    "flip_x": false,
+    "flip_y": false,
+    "invert_fx": false,
+    "invert_fy": false,
+    "rotate_shear_with_rot90": false
+  },
+
+  // Measured reference during normal firm test-tube grasp on SO-101:
+  //   left peak Fz ≈ 62, right peak Fz ≈ 48, dual imbalance |F_L - F_R| ≈ 22
+  "normalization": {
+    "taxel_fxy_scale": 40.0,
+    "taxel_fz_scale": 80.0,
+    "res_fxy_scale": 150.0,
+    "res_fz_scale": 300.0,
+    "clip_value": 3.0
+  },
+
+  // Stage 2 safety & contact-adaptive BC defaults tailored to fragile test-tube insertion.
+  "safety": {
+    "max_peak_fz": 140.0,            // Hard shield (>2x normal grasp peak 62)
+    "overload_peak_fz": 110.0,       // Optional soft penalty onset
+    "imbalance_baseline": 28.0,      // Normal SO-101 asymmetric jaw grasp (~22) stays anchored to VLA
+    "imbalance_scale": 30.0          // Excess |F_L - F_R| normalization for contact-adaptive beta(tau)
+  }
+}

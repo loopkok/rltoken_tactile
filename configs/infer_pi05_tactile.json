@@ -1,0 +1,113 @@
+{
+  // ═══════════════════════════════════════════════════════════════════
+  //  Inference / deployment config — Dual Paxini MC-M2020-Elite tactile
+  //  Usage: python scripts/infer_rlt_stage2_pi05.py --config configs/infer_pi05_tactile.json
+  //  Keep "dry_run": true for the first preflight check, then set to false.
+  // ═══════════════════════════════════════════════════════════════════
+
+  // ── Models ─────────────────────────────────────────────────────────
+  "pi05_path": "/path/to/pi05/pretrained_model",
+  "rlt_checkpoint": "/path/to/rlt_stage1/best_checkpoint.pt",
+  "resume_from": "/path/to/rlt_stage2_tactile/final_checkpoint.pt",
+  "tokenizer_path": "/path/to/paligemma_tokenizer",
+  "stats_path": "",
+
+  // ── Task and hardware ──────────────────────────────────────────────
+  "task": "Insert the test tube into the rack",
+  "follower_port": "/dev/ttyACM0",                  // macOS: /dev/cu.usbmodem...
+  "leader_port": "/dev/ttyACM1",
+  "follower_id": "so101_follower",
+  "leader_id": "so101_leader",
+  "camera_names": ["top", "wrist"],
+  "cameras": {
+    "top":   { "type": "opencv", "index_or_path": 0, "width": 640, "height": 480, "fps": 30, "fourcc": "MJPG", "warmup_s": 3 },
+    "wrist": { "type": "opencv", "index_or_path": 1, "width": 640, "height": 480, "fps": 30, "fourcc": "MJPG", "warmup_s": 3 }
+  },
+  "camera_map": {
+    "top": "observation.images.top",
+    "wrist": "observation.images.wrist"
+  },
+
+  // ── Dual-finger Paxini tactile modality ────────────────────────────
+  "use_tactile": true,
+  "tactile_config": "configs/tactile_paxini_so101.json",
+  "tactile_dim": 54,
+  "tactile_embed_dim": 64,
+  "tactile_fusion": "gated",          // auto-matched from checkpoint provenance when present
+  "tactile_fxy_scale": 40.0,
+  "tactile_fz_scale": 80.0,
+  "tactile_tare_between_episodes": true,
+  "tactile_max_peak_fz": 140.0,       // hard ACTOR safety shield (0 = disable)
+
+  // ── Execution ──────────────────────────────────────────────────────
+  "control_fps": 30.0,
+  "steps_per_episode": 1500,
+  "max_episodes": 1000,
+  "replan_every_window": false,
+  "actor_execution_steps": 10,
+  "actor_execute_mean": true,
+  "actor_noise_std": 0.0,
+  "reset_between_episodes": true,
+  "manual_positioning": false,
+  "actor_max_relative_target": {
+    "shoulder_pan": 7.0, "shoulder_lift": 10.0, "elbow_flex": 8.0,
+    "wrist_flex": 8.0, "wrist_roll": 4.0, "gripper": 7.0
+  },
+  "observation_retries": 8,
+  "observation_retry_delay_s": 0.5,
+  "camera_preflight_retries": 6,
+  "camera_preflight_delay_s": 0.5,
+
+  // ── Human takeover (HIL) ───────────────────────────────────────────
+  "leader_mirror": false,
+  "leader_mirror_torque_limit": 0.4,
+  "leader_hil_min_dwell_s": 2.0,
+  "intervention_release_frames": 60,
+  "intervention_reward_bonus": 0.0,
+
+  // ── Critical phase ─────────────────────────────────────────────────
+  "auto_critical": false,
+  "critical_classifier": "",
+  "actor_critical_delay_steps": 15,
+  "auto_critical_threshold_on": 0.75,
+  "auto_critical_threshold_off": 0.45,
+  "auto_critical_smooth_steps": 4,
+  "auto_critical_min_on_chunks": 3,
+  "auto_critical_start_delay_steps": 60,
+  "auto_critical_once": true,
+  "auto_critical_override_cooldown": 3.0,
+  "save_critical_frames": true,
+  "critical_frames_dir": "",
+
+  // ── Rollout recording (auto-includes observation.tactile & physics) ─
+  "record_dataset": false,
+  "record_repo_id": "local/so101_tactile_deploy_rollouts",
+  "record_root": "",
+  "record_task": "",
+  "record_videos": true,
+  "record_hil_steps": true,
+  "record_streaming_encoding": true,
+  "record_encoder_threads": 2,
+
+  // ── Rate / hidden size: must match checkpoint ──────────────────────
+  "policy_fixed_std": 0.05,
+  "actor_hidden_dim": 256,
+  "actor_num_layers": 2,
+  "critic_hidden_dim": 256,
+  "critic_num_layers": 2,
+  "reference_dropout": 0.5,
+  "delta_weight": 0.0,
+  "online_bc_weight": 10.0,
+  "actor_residual_scale": 0.0,
+
+  // ── Output, scoring and run mode ───────────────────────────────────
+  "output_dir": "outputs/rlt_deploy_tactile",
+  "save_debug_obs": false,
+  "inference_score": true,
+  "device": "cuda",
+  "dry_run": true,
+  "display_data": true,
+  "display_fps": 30.0,
+  "display_session_name": "rlt_deploy_tactile",
+  "display_compressed_images": true
+}

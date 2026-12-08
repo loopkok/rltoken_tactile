@@ -1,0 +1,112 @@
+{
+  // ═══════════════════════════════════════════════════════════════════
+  //  Stage 2 online RL config — Dual Paxini MC-M2020-Elite tactile
+  //  Usage: python scripts/train_rlt_stage2_pi05.py --config configs/stage2_pi05_tactile.json
+  //  Thresholds calibrated from real SO-101 test-tube grasp:
+  //    left peak Fz ≈ 62, right peak Fz ≈ 48, |F_L - F_R| ≈ 22 (raw counts, scale=1.0)
+  //  Keep "dry_run": true for the first preflight check, then set to false.
+  // ═══════════════════════════════════════════════════════════════════
+
+  // ── 1. Models & weights (frozen; only Actor/Critic + tactile heads train) ──
+  "pi05_path": "/path/to/pi05/pretrained_model",
+  "rlt_checkpoint": "/path/to/rlt_stage1/best_checkpoint.pt",  // paper_v1 (V1) or vt_paper_v1 (V3)
+  "tokenizer_path": "/path/to/paligemma_tokenizer",
+  "stats_path": "/path/to/dataset/meta/stats.json",
+
+  // ── 2. Task & hardware ─────────────────────────────────────────────
+  "task": "Insert the test tube into the rack",
+  "follower_port": "/dev/ttyACM0",                  // macOS: /dev/cu.usbmodem...
+  "leader_port": "/dev/ttyACM1",
+  "follower_id": "so101_follower",
+  "leader_id": "so101_leader",
+  "camera_names": ["top", "wrist"],
+  "cameras": {
+    "top":   { "type": "opencv", "index_or_path": 0, "width": 640, "height": 480, "fps": 30 },
+    "wrist": { "type": "opencv", "index_or_path": 1, "width": 640, "height": 480, "fps": 30 }
+  },
+  "camera_map": {
+    "top": "observation.images.top",
+    "wrist": "observation.images.wrist"
+  },
+
+  // ── 3. Dual-finger Paxini tactile modality ─────────────────────────
+  "use_tactile": true,
+  "tactile_config": "configs/tactile_paxini_so101.json",
+  "tactile_dim": 54,                  // 2 fingers × 3 × 3 taxels × (Fx, Fy, Fz)
+  "tactile_embed_dim": 64,            // balanced PaxiniTactileEncoder output width
+  "tactile_fusion": "gated",          // "gated" (zero-init FiLM) or "proj_concat" (ablation)
+  "tactile_dropout": 0.1,             // occasional sensor dropout for visual robustness
+  "tactile_fxy_scale": 40.0,          // matches configs/tactile_paxini_so101.json
+  "tactile_fz_scale": 80.0,           // normal test-tube peak 62 -> ~0.78 normalized
+  "tactile_tare_between_episodes": true,
+
+  // Contact-adaptive BC regularization beta(tau):
+  //   At normal grasp imbalance (|F_L - F_R| ≈ 22 <= baseline 28): full online_bc_weight (10.0).
+  //   On insertion jamming / rim contact (> 28): smoothly relaxes down toward contact_bc_min (3.0)
+  //   so Actor can make force-driven micro-adjustments; HIL human steps always keep full beta.
+  "contact_adaptive_bc": true,
+  "contact_bc_min": 3.0,
+  "contact_imbalance_baseline": 28.0,
+  "contact_imbalance_scale": 30.0,
+  "contact_bc_gamma": 1.0,
+
+  // Safety shield (raw counts, scale=1.0; >2x normal peak 62)
+  "tactile_max_peak_fz": 140.0,       // hold last commanded pose on ACTOR overload (0 = disable)
+  "tactile_overload_peak_fz": 110.0,  // soft penalty threshold
+  "tactile_overload_penalty": 0.0,    // 0.0 keeps strict paper sparse terminal reward
+
+  // ── 4. RTC real-time chunked inference ─────────────────────────────
+  "rtc_enabled": false,
+  "rtc_execution_horizon": 10,
+  "actor_residual_scale": 0.0,
+
+  // ── 5. Control & episode pacing ────────────────────────────────────
+  "policy_fixed_std": 0.05,
+  "control_fps": 30.0,
+  "steps_per_episode": 1000,
+  "max_episodes": 1000,
+  "warmup_episodes": 20,              // extra warmup for stable contact-rich replay coverage
+  "actor_start_updates": 1000,
+  "replan_every_window": true,
+  "actor_execution_steps": 10,
+  "reset_between_episodes": true,
+  "manual_positioning": false,
+
+  // ── 6. RL algorithm (paper-aligned TD3 + reference regularization) ─
+  "reference_dropout": 0.5,
+  "delta_weight": 0.0,
+  "utd_ratio": 5,
+  "critic_per_actor": 2,
+  "online_q_weight": 1.0,
+  "learner_warmup_updates": 0,
+  "batch_size": 256,
+  "buffer_capacity": 100000,
+
+  // ── 7. Network architecture ────────────────────────────────────────
+  "actor_hidden_dim": 256,
+  "actor_num_layers": 2,
+  "critic_hidden_dim": 256,
+  "critic_num_layers": 2,
+
+  // ── 8. Human-in-the-loop (HIL) & rewards ───────────────────────────
+  "intervention_reward_bonus": 0.0,
+  "leader_hil_min_dwell_s": 2.0,
+  "intervention_release_frames": 60,
+
+  // ── 9. Critical phase & automatic visuo-tactile detection ──────────
+  "critical_frames_dir": "",
+  "save_critical_frames": true,
+  "auto_critical": false,
+  "critical_classifier": "",          // point to classifier trained with --use_tactile
+  "auto_critical_threshold_on": 0.5,
+  "auto_critical_threshold_off": 0.35,
+  "auto_critical_smooth_steps": 5,
+  "auto_critical_override_cooldown": 3.0,
+
+  // ── 10. Output & run mode ──────────────────────────────────────────
+  "output_dir": "outputs/rlt_stage2_tactile",
+  "resume_from": "",
+  "device": "cuda",
+  "dry_run": true,
+  "display_data": true
+}
