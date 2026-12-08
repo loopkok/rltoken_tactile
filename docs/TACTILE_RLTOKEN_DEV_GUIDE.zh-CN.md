@@ -1,7 +1,7 @@
 # SO-101 双指帕西尼触觉 × RL-Token (π0.5) 开发文档与实验指南
 
-> **文档版本**：v1.0（2026-12-08）  
-> **代码基线**：`RL-Token-Pi05-open` commit `e3c1f45`  
+> **文档版本**：v1.1（2026-12-09，新增双卡 DDP+LoRA 微调记录与远程 Client-Server 推理/在线 RL 全链路指南）  
+> **代码基线**：`RL-Token-Pi05-open` commit `d57bc8b`（含 `v0.1.0` 触觉集成、`v0.1.2` 实机重标定、`d57bc8b` 远程 TCP Server/Client）  
 > **参考论文**：*RL Token: Bootstrapping Online RL with Vision-Language-Action Models*（arXiv:2604.23073v2）  
 > **目标硬件**：SO-101 机械臂（6 自由度：5 关节 + 1 夹爪）+ 2× 帕西尼 Paxini MC-M2020-Elite（3×3×3D 力触觉阵列）  
 > **典型任务**：接触密集型精细操作——试管抓取与插架（`"Pick up the black test tube and insert it into the hole in the white rack"`）
@@ -28,7 +28,7 @@
   - [3.3 LeRobot 机器人与采集隔离链路](#33-lerobot-机器人与采集隔离链路)
   - [3.4 `pi05_rlt` 模型结构与张量维度](#34-pi05_rlt-模型结构与张量维度)
   - [3.5 Checkpoint / Replay / MMap 兼容性契约](#35-checkpoint--replay--mmap-兼容性契约)
-  - [3.6 完整文件改动清单（21 个文件）](#36-完整文件改动清单21-个文件)
+  - [3.6 完整文件改动清单](#36-完整文件改动清单)
 - [4. 端到端实操流程（已核对 CLI 参数）](#4-端到端实操流程已核对-cli-参数)
   - [Step 0：环境与标定上线前检查](#step-0环境与标定上线前检查)
   - [Step 1：硬件体检与实时 3D 可视化](#step-1硬件体检与实时-3d-可视化)
@@ -40,7 +40,12 @@
   - [Step 7：Stage 2 在线 RL 训练（含 HIL 介入）](#step-7stage-2-在线-rl-训练含-hil-介入)
   - [Step 8：实机部署评估与 Rollout 录数](#step-8实机部署评估与-rollout-录数)
   - [Step 9：导出 LeRobot 原生 `pretrained_model`](#step-9导出-lerobot-原生-pretrained_model)
-  - [4.1 双机/远程推理部署思路](#41-双机远程推理部署思路)
+  - [4.1 双机远程 Client-Server 推理与在线 RL 部署（已实现）](#41-双机远程-client-server-推理与在线-rl-部署已实现)
+    - [4.1.1 拓扑与职责拆分](#411-拓扑与职责拆分)
+    - [4.1.2 零 pickle 协议 RLTP v1 与容错机制](#412-零-pickle-协议-rltp-v1-与容错机制)
+    - [4.1.3 实测网络延迟与本地 CPU 性能基准](#413-实测网络延迟与本地-cpu-性能基准)
+    - [4.1.4 新增 CLI 参数与远程配置速查](#414-新增-cli-参数与远程配置速查)
+    - [4.1.5 端到端启动步骤与故障排查](#415-端到端启动步骤与故障排查)
 - [5. 后续实验规划与消融方案](#5-后续实验规划与消融方案)
   - [5.1 渐进式实验路线（6 周里程碑）](#51-渐进式实验路线6-周里程碑)
   - [5.2 核心消融实验矩阵](#52-核心消融实验矩阵)
@@ -48,8 +53,8 @@
   - [5.4 实验日志记录模板](#54-实验日志记录模板)
   - [5.5 常见异常与调参速查](#55-常见异常与调参速查)
 - [6. 当前验证状态、已知边界与面试提炼](#6-当前验证状态已知边界与面试提炼)
-  - [6.1 本机已完成验证](#61-本机已完成验证)
-  - [6.2 GPU 训练机首次同步必跑回归测试](#62-gpu-训练机首次同步必跑回归测试)
+  - [6.1 三端已完成验证（基线 `d57bc8b`）](#61-三端已完成验证基线-d57bc8b)
+  - [6.2 后续改动回归测试命令](#62-后续改动回归测试命令)
   - [6.3 已知边界与可选增强脚本](#63-已知边界与可选增强脚本)
   - [6.4 简历与面试表达参考](#64-简历与面试表达参考)
 
@@ -62,6 +67,7 @@
 - **修改已有文件**：15 个（`+1,289 / -151` 行）
 - **新增文件**：6 个（共 `3,015` 行，含共享驱动、独立 3D Web/CV2 可视化、3 份标定/训练/部署 JSONC 配置、1 套双层单元测试）
 - **默认行为**：`use_tactile=False`、`tactile_config_path=None`，原有纯视觉 `paper_v1` / `paper_full_output_v1` 权重键名与 18 字段 `replay_journal.pkl` 格式 **100% 保持一致**。
+- **`v1.1` 增量（commit `d57bc8b`，远程 Client-Server 推理与在线 RL）**：新增 **6 个文件**（`2,026` 行）、修改 **2 个脚本**（`infer_rlt_stage2_pi05.py`、`train_rlt_stage2_pi05.py`，`+471 / -201` 行），**零改动 `lerobot/`**。将冻结 `π0.5`（+ 可选 Stage-1 `RLTokenEncoder`）托管到远端 RTX 3090 主机（经加密 `ssh -L` 隧道），本地 CPU 机器人主机保持 30 Hz 伺服、100 Hz 触觉采集、本地毫秒级硬安全护盾（`peak_fz >= 215`）、Leader HIL 接管、`640×480` 录制与轻量 Actor/Critic（异步 TD3 `bs=128`），实测双目 `224×224` JPEG95 往返 **`p50 = 30.5 ms`**。
 
 ---
 
@@ -208,6 +214,10 @@ flowchart TB
 4. **真机联调与试管标定**：双传感器接入本机 Mac，完成串口协议实测、方向校准（`rot90=1`）与夹持试管实测读数（左 62 / 右 48 / 偏载 22），固化至 [tactile_paxini_so101.json](file:///Users/a1234/RL-Token-Pi05-open/configs/tactile_paxini_so101.json)。
 5. **仓库全链路集成**：分 6 步接入 SO-101 驱动、`feature_utils`、`lerobot-record`、`pi05_rlt` 策略与分类器、离线缓存、Stage 1、Stage 2、部署脚本、原生导出脚本、JSONC 模板与单元测试。
 6. **diff 审计与本地验证**：修复 Stage 2 `prepare_resume_checkpoint` 契约、`test_paxini_tactile.py` 参数名与 `classifier_state_dict` 键名，通过全部 18 文件编译、JSONC 键校验、Python 3.8 兼容验证与纯 NumPy 单测。
+7. **Ubuntu 机器人主机适配与实机重标定（`v0.1.1` / `v0.1.2`，`7271206`）**：修复腕部相机 `YUYV` 30 fps 采集、新增遥操/录数启动脚本与断点续录保护（`58b8927`）；基于 3 段真实 SO-101 遥操插管录制（`15s + 60s + 30s`）重标定归一化与安全阈值（`fxy=20 / fz=160 / imbalance_baseline=42 / scale=25 / overload=185 / max_peak_fz=215`）。
+8. **80 回合带触觉数据集采集**：完成 `local/so101_test_tube_tactile_80ep`（`80` eps / `28,334` frames / `30 fps` / `492 MB`），验证 `observation.tactile` 维度与 `dataset_to_policy_features` 零泄漏。
+9. **GPU 训练机部署与双卡 DDP+LoRA 30k SFT**：在 `180.163.75.205`（4× RTX 3090 24 GB）搭建 `rlt` 环境（`torch 2.10.0+cu128`、`transformers 5.5.4`、`peft 0.22.0`），将本地 12G JAX `pi05_base` 转为标准 PyTorch 权重并导出完整 PaliGemma tokenizer（`vocab_size=257152`）；完成全量/FSDP2/Expert/LoRA 显存压测，编写并验证 LoRA 合并脚本（`merge_pi05_lora.py`），在 GPU 1/2 上启动 30,000 步双卡 DDP+LoRA 微调。
+10. **远程 Client-Server 推理与 Stage-2 在线 RL 接入（`d57bc8b`）**：实测 `192.168.50.3 → 180.163.75.205:6024` 隧道延迟（`28 KB → 5.3 KB` `p50=30.5 ms`）与本地 CPU TD3 吞吐（`13.2 updates/s`），实现零 `pickle` `RLTP` v1 服务端/客户端，统一接入 `infer_rlt_stage2_pi05.py`（支持 `vla_only`）与 `train_rlt_stage2_pi05.py`，三端同步并通过全量 **53/53** pytest 与端到端 `--dry_run` 预检。
 
 ### 2.2 原始帕西尼读取脚本审计（6 项缺陷与修复）
 
@@ -252,6 +262,11 @@ flowchart TB
 | `overload_peak_fz` | `110.0` | 约正常峰值 `62` 的 1.77 倍，用于可选软过载惩罚 |
 | `max_peak_fz` | `140.0` | 约正常峰值 `62` 的 2.26 倍，作为硬安全护盾阈值 |
 | Web/CV2 默认 `rangeFz` | `80`（上限 `200`） | 避免试管正常抓取（62）在原默认 `30` 量程下全红饱和 |
+
+> **`v0.1.2` 真机遥操重标定更新（commit `7271206`，当前代码与配置默认值）**：上表为 `v0.1.0` 桌面初测值；后续在 SO-101 上完成 3 段真实试管插架遥操录制（`15s + 60s + 30s`，`526+` 紧握帧，稳态抓取峰值左指 `p50=148 / p95=152 / max=163`、右指 `p50=130 / p95=140 / max=145`，`|Fx, Fy|` `max=15`，偏载稳态搬运 `30~39.5`、顺滑插入 `45.4`、碰沿/卡滞 `53.8~84.4`）后，[tactile_paxini_so101.json](file:///Users/a1234/RL-Token-Pi05-open/configs/tactile_paxini_so101.json) 与 Stage-1/2 默认参数已统一更新为：
+> - `taxel_fxy_scale = 20.0`、`taxel_fz_scale = 160.0`（`clip_value = 3.0`，`uint8` 上限 `255 → 1.59` 无截断损失）
+> - `imbalance_baseline = 42.0`、`imbalance_scale = 25.0`（稳态搬运保持 $\beta = 10.0$，卡滞 `65.8 → 5.7`、`84.4 → 4.3`）
+> - `overload_peak_fz = 185.0`（软惩罚起始）、**`max_peak_fz = 215.0`**（硬安全护盾，高出正常最大值 `163` 约 `+52`，低于 `uint8` 饱和上限 `255` 留出 `40` 余量）
 
 ### 2.5 全链路集成避开的 4 个关键陷阱
 
@@ -333,7 +348,9 @@ flowchart LR
 
 > **组合兼容性**：Stage 1 使用 `paper_v1`（纯视觉）**可以**搭配 Stage 2 `vt_full_output_v1`（即 V1/V2 方案）；但若 Stage 1 为 `vt_paper_v1`（V3），Stage 2 与部署阶段**必须**开启 `--use_tactile` 与 `--tactile_config`。
 
-### 3.6 完整文件改动清单（21 个文件）
+### 3.6 完整文件改动清单
+
+#### A. 触觉全链路基础集成（`v0.1.0`，21 个文件）
 
 **新增（6 个）**
 1. [configs/tactile_paxini_so101.json](file:///Users/a1234/RL-Token-Pi05-open/configs/tactile_paxini_so101.json)（55 行）— 双指 Paxini 实机标定与安全阈值配置
@@ -359,6 +376,20 @@ flowchart LR
 13. [scripts/train_rlt_stage2_pi05.py](file:///Users/a1234/RL-Token-Pi05-open/scripts/train_rlt_stage2_pi05.py) — 触觉 Stage 2 全流程、tactile dropout、自适应 $\beta(\tau)$、安全护盾、软惩罚、回合间清零与 `vt_full_output_v1` 续训
 14. [scripts/infer_rlt_stage2_pi05.py](file:///Users/a1234/RL-Token-Pi05-open/scripts/infer_rlt_stage2_pi05.py) — 自动识别 `vt_*` checkpoint、`EpisodeDatasetRecorder` 录制触觉、安全护盾与回合间清零
 15. [scripts/export_rlt_pretrained.py](file:///Users/a1234/RL-Token-Pi05-open/scripts/export_rlt_pretrained.py) — 支持 `vt_paper_v1` / `vt_full_output_v1` 导出与维度校验
+
+#### B. 远程 Client-Server 推理与在线 RL 增量（`v1.1` commit `d57bc8b`，8 个文件，零改动 `lerobot/`）
+
+**新增（6 个，共 `2,026` 行）**
+1. [scripts/rlt_remote_pi05.py](file:///Users/a1234/RL-Token-Pi05-open/scripts/rlt_remote_pi05.py)（835 行）— 零 `pickle` `RLTP` v1 二进制帧协议、与 `resize_with_pad_torch` 对齐的客户端缩放与 RGB↔BGR 安全编解码、线程安全 `RemotePI05Client`（断线自动重连、延迟统计）与串行化 `_gpu_lock` `RemotePI05Server`
+2. [scripts/rlt_remote_server.py](file:///Users/a1234/RL-Token-Pi05-open/scripts/rlt_remote_server.py)（484 行）— GPU 端推理服务 CLI，支持 `vla_only`（仅 π0.5）与完整 `rlt`（π0.5 + Stage-1 `paper_v1`/`vt_paper_v1`）、`--tokenizer_path` 覆盖、`--warmup` 与客户端 `--probe` 延迟压测
+3. [configs/infer_pi05_tactile_remote.json](file:///Users/a1234/RL-Token-Pi05-open/configs/infer_pi05_tactile_remote.json)（135 行）— `192.168.50.3` 远程部署/评估 JSONC 配置（83 键，含 `v0.1.2` 标定参数、`device: "cpu"`、`stats_path: ""` 自动继承、`dry_run: true`）
+4. [configs/stage2_pi05_tactile_remote.json](file:///Users/a1234/RL-Token-Pi05-open/configs/stage2_pi05_tactile_remote.json)（122 行）— `192.168.50.3` 远程 Stage-2 在线 RL JSONC 配置（74 键，异步 TD3 `batch_size: 128` 适配 8 核 CPU、`dry_run: true`）
+5. [so101_tools/run_remote_tunnel.sh](file:///Users/a1234/RL-Token-Pi05-open/so101_tools/run_remote_tunnel.sh)（30 行）— 机器人端一键 `ssh -N -L 127.0.0.1:18090:127.0.0.1:18090` 加密隧道启动脚本（`Compression=no`，无硬编码密码）
+6. [tests/test_remote_pi05.py](file:///Users/a1234/RL-Token-Pi05-open/tests/test_remote_pi05.py)（420 行）— 9 条协议/编解码/`resize_with_pad_torch` 对齐/多线程回环/断线重连/超时/`--probe`/端到端 `--dry_run` 集成测试
+
+**修改（2 个，`+471 / -201` 行）**
+1. [scripts/infer_rlt_stage2_pi05.py](file:///Users/a1234/RL-Token-Pi05-open/scripts/infer_rlt_stage2_pi05.py) — 接入 `--remote_pi05_url` 系列参数；远程模式跳过本地 `PI05Policy`/`RLTokenEncoder`/`AutoTokenizer` 加载并自动继承 `hello["stats"]`；允许 `--vla_only` 不传 `--resume_from` 与 `--rlt_checkpoint`；`vla_only` 复用缓存 chunk 时免 RPC；新增 `RemotePI05Error` 本地 `HOLD` 看门狗
+2. [scripts/train_rlt_stage2_pi05.py](file:///Users/a1234/RL-Token-Pi05-open/scripts/train_rlt_stage2_pi05.py) — 接入同一套 `--remote_*` 参数与 `hello()` 元数据/provenance 自动继承；拒绝连接 `vla_only` 服务端防误跑；自主推理边界新增单点 `RemotePI05Error` 本地 `HOLD` 看门狗
 
 ---
 
@@ -417,15 +448,45 @@ lerobot-record \
 
 ### Step 3：微调冻结基底 π0.5
 
-`dataset_to_policy_features` 会自动跳过 `observation.tactile*`，微调命令与原版完全一致（参考 `README.zh-CN.md` 设置 batch size、学习率与设备）：
+`dataset_to_policy_features` 会自动跳过 `observation.tactile*`，微调命令与原版完全一致。在 **2× RTX 3090 (24 GB)** 实测中，各并行方案显存占用对比如下：
+
+| 方案 | 可训练参数 | 显存 / 卡 | 结论 |
+| :--- | :--- | :---: | :--- |
+| `ddp_full_bf16` | 全量 4.14B | `23,171 MiB` | 反向 OOM |
+| `fsdp2_full_bf16` / `offload` | 全量 4.14B | `24,131 MiB` / `16.9–20.6 GiB` | 预分片 OOM / `DTensor` `native_layer_norm` 不兼容 |
+| `ddp_expert_bf16` (`train_expert_only=true`) | 693M | `14.91 GiB` | 通过（`0.64 s/step`，权重 `11 GB`） |
+| **双卡 DDP + LoRA（推荐，`r=16, α=32`）** | **28.76M**（VLM `language_model` + `gemma_expert` + `multi_modal_projector` + 全量 `action/time_mlp` 投影，冻结 `vision_tower`） | **`11.14 GiB`**（`bs=4/gpu`） | **通过（`1.47 s/step`，`5.44 samples/s`，adapter `110 MB`）** |
+
+实际在 `180.163.75.205`（GPU 1, 2）执行的 80-ep 30,000 步微调命令（有效 batch size = `4 × 2 × grad_accum 2 = 16`）：
 
 ```bash
-lerobot-train \
+CUDA_VISIBLE_DEVICES=1,2 torchrun --nproc_per_node=2 --master_port=29518 \
+  -m lerobot.scripts.lerobot_train \
+  --dataset.repo_id=local/so101_test_tube_tactile_80ep \
+  --dataset.root=/home/loopkok/.cache/huggingface/lerobot/local/so101_test_tube_tactile_80ep \
+  --dataset.video_backend=pyav \
   --policy.type=pi05 \
-  --policy.pretrained_path=/path/to/base_pi05 \
-  --dataset.repo_id=local/so101_test_tube_tactile \
-  --output_dir=outputs/pi05_test_tube_sft
+  --policy.pretrained_path=/work/loopkok/models/pi05_base \
+  --policy.text_tokenizer_name=/work/loopkok/models/paligemma_tokenizer \
+  --policy.dtype=bfloat16 --policy.gradient_checkpointing=true \
+  --policy.freeze_vision_encoder=true --policy.train_expert_only=false \
+  --policy.device=cuda --policy.optimizer_lr=1e-4 \
+  --policy.scheduler_warmup_steps=1000 --policy.scheduler_decay_steps=30000 \
+  --policy.scheduler_decay_lr=1e-5 \
+  --accelerator.gradient_accumulation.steps=2 \
+  --peft.method_type=LORA --peft.r=16 --peft.lora_alpha=32 \
+  --peft.target_modules='(.*\.(language_model|gemma_expert)\..*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)|model\.paligemma_with_expert\.paligemma\.model\.multi_modal_projector\.linear)' \
+  --peft.full_training_modules='["action_in_proj","action_out_proj","time_mlp_in","time_mlp_out"]' \
+  --output_dir=/work/loopkok/outputs/pi05_test_tube_80ep_lora_bs16_30k \
+  --job_name=pi05_test_tube_80ep_lora_bs16_30k \
+  --batch_size=4 --num_workers=6 --steps=30000 --log_freq=20 \
+  --save_checkpoint=true --save_freq=2000 \
+  --policy.push_to_hub=false --wandb.enable=false
 ```
+
+> **两个重要坑点提醒**：
+> 1. **LeRobot 0.6.2 `--steps` 计数口径**：`lerobot_train.py` 的 `--steps` 与 `lr_scheduler.step()` 按 **micro-batch 循环步**（`batch_size × dp_world_size = 8`）计数，而非 `gradient_accumulation` 后的 optimizer update 次数；因此 `--steps=30000` 在 `80 ep / 28,334 frames` 上约合 `8.47 epochs`（~12 小时）。
+> 2. **LoRA 合并与 Tokenizer 路径**：LoRA checkpoint 仅保存 `adapter_model.safetensors`，进入 Step 4（预计算缓存）或 4.1（远程推理服务）前，先用 GPU 主机上已验证的 `/work/loopkok/scripts/merge_pi05_lora.py` 合并为独立 `pretrained_model`（`~8.8 GiB`，已验证 `strict=True` 重载与 `loss` 对齐 `Δ=1.20e-3`）。此外在 `transformers 5.5.4` 下不可直接传裸 `.model` 给 `GemmaTokenizer`（会退化为 `vocab_size=5` 桩），必须指向完整导出的 HF 目录 `/work/loopkok/models/paligemma_tokenizer`（`vocab_size=257152`）。
 
 ### Step 4：预计算 fp16 mmap 缓存（含 `tactile.mmap`）
 
@@ -461,11 +522,11 @@ python scripts/train_rlt_stage1_pi05.py \
   --tactile_dim 54 \
   --tactile_recon_weight 0.5 \
   --tactile_wrist_mask_prob 0.25 \
-  --tactile_fxy_scale 40.0 \
-  --tactile_fz_scale 80.0
+  --tactile_fxy_scale 20.0 \
+  --tactile_fz_scale 160.0
 ```
 
-> 建议先加 `--dry_run` 确认前向/反向 finite 且无 NaN 后再正式训练。
+> 注：以上 `20.0 / 160.0` 与 `train_rlt_stage1_pi05.py` 及 `configs/tactile_paxini_so101.json` 的 `v0.1.2` 实机标定默认值一致（旧版 `v0.1.0` 示例曾写作 `40.0 / 80.0`）。建议先加 `--dry_run` 确认前向/反向 finite 且无 NaN 后再正式训练。
 
 ### Step 6：关键阶段标注与视触觉分类器训练
 
@@ -535,13 +596,142 @@ python scripts/export_rlt_pretrained.py \
   --output-dir outputs/rlt_export_vt
 ```
 
-### 4.1 双机/远程推理部署思路
+### 4.1 双机远程 Client-Server 推理与在线 RL 部署（已实现）
 
-若本地机器（如 Mac）无大显存 NVIDIA GPU（π0.5 推理 + Stage 2 在线 RL 建议 16~24 GB+ VRAM，推荐 RTX 4090 / A100）：
-- **离线阶段（Step 3~6）**：本地采集好 `LeRobotDataset` 后 `rsync` 到远端 GPU 服务器完成 π0.5 微调、mmap 缓存、Stage 1 与关键阶段分类器训练。
-- **在线阶段（Step 7~8）**：
-  - **推荐**：把 SO-101 与双 Paxini 直接插到局域网内带独显的 Ubuntu 工作站（最低延迟、无网络抖动）。
-  - **备选远程方案**：基于 LeRobot `async_inference` / `lerobot.rl` Actor-Learner 拆分或 ZMQ 转发相机 + 6D 状态 + 54D 触觉；注意每帧触觉仅 `54 × 4 = 216 bytes`（100 Hz 仅 ~21 KB/s），带宽开销几乎为零，**但硬件安全护盾（`peak_fz >= 140`）必须留在机器人本地控制端执行**以保证毫秒级响应。
+针对“**机器人控制机无独显（CPU 机 `192.168.50.3`，8 核 / 11 GiB RAM），大显存 GPU 位于公网服务器（`180.163.75.205:6024`，RTX 3090 24 GB）**”的实际部署场景，仓库已在 commit `d57bc8b` 中完成生产级远程 Client-Server 拆分，**同时覆盖纯 SFT 评估（`vla_only`）、Stage-2 在线 RL 训练与 Stage-2 真机部署推理**。
+
+#### 4.1.1 拓扑与职责拆分
+
+在 `infer_rlt_stage2_pi05.py` 与 `train_rlt_stage2_pi05.py` 的唯一骨干入口 `run_pi05_inference(...) -> (raw_actions_full, z_rl)` 处切分，保留全部成熟的 HIL 接管、回合复位、安全护盾与回放日志状态机在机器人本地：
+
+```text
+┌───────────────────────────────────────────────────────────┐
+│  SO-101 机器人主机 (192.168.50.3, CPU only, 8c / 11 GiB)  │
+│  • 30 Hz SO-101 Follower 伺服 + Leader HIL 人类介入       │
+│  • 100 Hz 双指 Paxini MC-M2020-Elite 触觉采集             │
+│  • 本地硬安全护盾 (peak_fz >= 215, < 1 ms, 不依赖网络)    │
+│  • 全分辨率 640×480 Rollout 录制 + Replay Journal         │
+│  • 轻量 Actor / Twin Critic / Critical Classifier MLP     │
+│    (Stage-2 异步 TD3, batch_size=128, ~13.2 updates/s)    │
+│  • RemotePI05Client: 224×224 resize_with_pad + JPEG Q=95  │
+└────────────────────────────┬──────────────────────────────┘
+                             │  2×224×224 JPG95 (~29 KB) + state 24 B (+ tactile 216 B)
+                             ▼  SSH -L 127.0.0.1:18090 → 127.0.0.1:18090 (Compression=no)
+                             ▲  raw_actions (fp32) + z_rl (fp16) (~5.3 KB)
+┌────────────────────────────┴──────────────────────────────┐
+│  GPU 服务器 (180.163.75.205:6024, RTX 3090 24 GB)         │
+│  • rlt_remote_server.py (仅监听 127.0.0.1:18090, 禁裸露)  │
+│  • 冻结 π0.5 (bfloat16, 10-step flow-matching diffusion)  │
+│  • 可选冻结 Stage-1 RLTokenEncoder (paper_v1/vt_paper_v1) │
+│  • 串行 _gpu_lock 保护多连接并发与后台 replay materializer│
+└───────────────────────────────────────────────────────────┘
+```
+
+#### 4.1.2 零 `pickle` 协议 `RLTP` v1 与容错机制
+
+实现位于 [scripts/rlt_remote_pi05.py](file:///Users/a1234/RL-Token-Pi05-open/scripts/rlt_remote_pi05.py) 与 [scripts/rlt_remote_server.py](file:///Users/a1234/RL-Token-Pi05-open/scripts/rlt_remote_server.py)：
+
+- **线缆帧格式（零 `pickle`）**：`b"RLTP"`（4 B 魔数）+ `uint32 BE` header 长度（上限 `1 MiB`）+ UTF-8 JSON header（含 `"v": 1` 与 `"blobs": [{"name", "len"}, ...]`）+ 顺序拼接的原始二进制 blobs（总上限 `64 MiB`）；socket 自动启用 `TCP_NODELAY` 与 `SO_KEEPALIVE`。
+- **3 种 RPC 操作**：
+  - `ping`：轻量心跳与链路 RTT 测量。
+  - `hello`：启动握手，返回服务端 `mode`（`"vla_only"` 或 `"rlt"`）、`pi05_path`、`rlt_checkpoint`、`tokenizer_name`、`checkpoint_image_features`、`image_resolution`、`chunk_size`、`rlt_architecture`、`is_vt_stage1`、`stage1_config`、`stage1_provenance`、`runtime_compatibility_digest` 与完整 `stats` / `stats_source`。客户端在 `stats_path` 为空时自动继承远端 `stats` 与 `stats_source`，保证跨机（`robot` vs `loopkok` 路径不同）分位数归一化与 provenance 摘要 **100% 一致**。
+  - `infer`：上传客户端缩放编码后的双目图（`img:<feature>`）、6D `state`、`task`、可选 54D `tactile`、RTC 字段（`prev_chunk_left_over` / `inference_delay` / `rtc_execution_horizon`）及可选 `raw_actions_for_embedding`；返回 `raw_actions [1, T, D] float32` 与 `z_rl [1, z_dim]`（默认 `fp16` 传输以减半下行载荷）。
+- **两项带宽/算力优化**：
+  - `resize_with_pad_np` 在本地按 LeRobot `resize_with_pad_torch` 同款居中黑边逻辑将 `640×480 → 224×224` 后做 RGB↔BGR 安全的 JPEG Q=95 编码（与 PyTorch 版本像素均差 **`0.271` uint8**）；本地录制仍保留原始 `640×480` 帧。
+  - 传入 `raw_actions_for_embedding`（如 HIL 快照物化或复用剩余 chunk）时，远端直接跳过 10 步扩散，仅做 1 次前缀特征提取 + Stage-1 编码；而在 `vla_only` 模式下客户端直接本地复用缓存 chunk，**完全不发 RPC**（50 步 chunk 每 `1.67 s` 仅请求 1 次）。
+- **安全与容错**：
+  - **模式防呆**：`train_rlt_stage2_pi05.py`（未加 `--vla_only`）连接 `mode="vla_only"` 服务端会立即报错退出；`infer_rlt_stage2_pi05.py` 允许 `--vla_only` 且不要求 `--resume_from` / `--rlt_checkpoint`。
+  - **断线重连 + 本地 `HOLD` 看门狗**：持久 TCP 连接断连时自动重连 1 次；单次 RPC 超时或失败抛出 `RemotePI05Error`（`RemotePI05TimeoutError`），主控制循环立即调用 `send_validated_action(state_tensor, "HOLD")` 锁住当前机械臂位姿，连续失败达到 `--remote_max_consecutive_errors`（默认 `3`）后安全停机；任意一次成功即清零计数。
+
+#### 4.1.3 实测网络延迟与本地 CPU 性能基准
+
+实测链路：`robot@192.168.50.3` → `loopkok@180.163.75.205:6024`（经 `ssh -L` 隧道，真实 80-ep 双目样本）：
+
+| 测项 | 载荷大小 | 实测结果 | 说明 |
+| :--- | :--- | :--- | :--- |
+| ICMP `ping` | — | `15.5–19.5 ms`（均值 **`16.8 ms`**，`0%` 丢包） | 公网基础 RTT |
+| TCP 建连 RTT | — | **`15.2 ms`** | 目标端口 `6024` |
+| `ssh -L` 回环 RTT（极小包） | `64 B → 5.3 KB` | `p50 = 20.0 ms`，均值 `20.8 ms`，最大 `27.6 ms` | 隧道协议基线 |
+| **`ssh -L` 回环 RTT（采用方案）** | **`28 KB`（2× 224×224 JPG95）→ `5.3 KB`** | **`p50 = 30.5 ms`**，均值 `31.1 ms`，最小 `27.3 ms`，**最大 `35.9 ms`** | `top 18,092 B + wrist 11,570 B` |
+| `ssh -L` 回环 RTT（未缩放对比） | `75.4 KB`（2× 640×480 JPG90）→ `5.3 KB` | 均值 `98.9 ms`，**最大 `334.7 ms`** | 尾延迟是 224×224 方案的 **9.3×** |
+| `192.168.50.3` 图像预处理+编码 | 2× `640×480 → 224×224` JPG95 | **`1.12 ms`** | OpenCV CPU |
+| `192.168.50.3` Actor 前向 | `bs=1, z=2048, tac=54` | **`1.34 ms`** | PyTorch `2.11.0+cpu` |
+| `192.168.50.3` TD3 更新 | `critic+actor, bs=128, z=2048` | **`75.93 ms/update`**（**`~13.2 updates/s`**） | 异步 learner 线程 |
+
+#### 4.1.4 新增 CLI 参数与远程配置速查
+
+**客户端（`infer_rlt_stage2_pi05.py` 与 `train_rlt_stage2_pi05.py` 通用）**：
+- `--remote_pi05_url`（默认 `""`）：远端服务地址，如 `tcp://127.0.0.1:18090`；设置后 `--pi05_path` 与 `--rlt_checkpoint` 变为可选，且 CPU 机上 `--device cuda` 会自动回退为 `cpu`。
+- `--remote_timeout_s`（默认 `5.0`）：单次 RPC socket 超时（秒）。
+- `--remote_jpeg_quality`（默认 `95`）：`1–100` 为 JPEG 压缩质量，`0` 为无损原始 RGB 字节。
+- `--remote_max_consecutive_errors`（默认 `3`）：连续远程失败（每次均先 `HOLD`）触发安全退出的阈值。
+
+**服务端（`scripts/rlt_remote_server.py`）**：
+- 服务参数：`--host`（默认 `127.0.0.1`）、`--port`（默认 `18090`）、`--pi05_path`（合并后独立模型目录）、`--rlt_checkpoint`（可选，省略即 `vla_only`）、`--tokenizer_path`、`--stats_path`、`--device`（支持 `cuda` / `cuda:N` / `cpu`）、`--dtype`（`bfloat16`/`float32`）、`--num_inference_steps`（`0` 沿用配置默认 `10`）、`--rtc_enabled` / `--rtc_execution_horizon`、`--warmup`。
+- 探测参数：`--probe tcp://127.0.0.1:18090`、`--probe_iters`（默认 `3`）、`--probe_jpeg_quality`（默认 `95`）、`--probe_timeout_s`（默认 `15.0`）。
+
+**预置远程 JSONC 配置**：
+- 部署/评估：[configs/infer_pi05_tactile_remote.json](file:///Users/a1234/RL-Token-Pi05-open/configs/infer_pi05_tactile_remote.json)（`replan_every_window: false` 平滑 50 步整块执行，`stats_path: ""`，`dry_run: true`）。
+- Stage-2 在线 RL：[configs/stage2_pi05_tactile_remote.json](file:///Users/a1234/RL-Token-Pi05-open/configs/stage2_pi05_tactile_remote.json)（`replan_every_window: true`，`batch_size: 128`，`v0.1.2` 自适应 BC 与安全护盾阈值，`stats_path: ""`，`dry_run: true`）。
+
+#### 4.1.5 端到端启动步骤与故障排查
+
+1. **GPU 主机（`180.163.75.205`）合并 LoRA 并启动推理服务**：
+   ```bash
+   conda activate rlt
+   cd ~/rltoken_tactile
+   # 若为 LoRA checkpoint，先运行 /work/loopkok/scripts/merge_pi05_lora.py 合并到独立 pretrained_model 目录
+
+   # 模式 A：纯 SFT 评估（vla_only，无需 Stage-1 / Stage-2）
+   CUDA_VISIBLE_DEVICES=1 python scripts/rlt_remote_server.py \
+     --pi05_path /work/loopkok/outputs/pi05_merged_030000/pretrained_model \
+     --tokenizer_path /work/loopkok/models/paligemma_tokenizer \
+     --port 18090 --warmup
+
+   # 模式 B：训完 Stage-1 后（完整 RL-Token，供 Stage-2 在线 RL 与部署共用）
+   CUDA_VISIBLE_DEVICES=1 python scripts/rlt_remote_server.py \
+     --pi05_path /work/loopkok/outputs/pi05_merged_030000/pretrained_model \
+     --rlt_checkpoint /work/loopkok/outputs/rlt_stage1_vt/best_checkpoint.pt \
+     --tokenizer_path /work/loopkok/models/paligemma_tokenizer \
+     --port 18090 --warmup
+   ```
+
+2. **机器人主机（`192.168.50.3`）开启加密 SSH 隧道并做端到端探测**：
+   ```bash
+   cd /home/robot/loopkok/RL-Token-Pi05-open
+   # 交互输入密码后按 Ctrl+b d 切到后台常驻（可通过环境变量覆盖 GPU_HOST/GPU_PORT/GPU_USER/LOCAL_PORT）
+   tmux new -As rlt_tunnel "bash so101_tools/run_remote_tunnel.sh"
+
+   conda activate rlt
+   python scripts/rlt_remote_server.py --probe tcp://127.0.0.1:18090
+   ```
+   确认输出 `Ping RTT (ms)`、`Server hello metadata`（`mode`、`checkpoint_image_features`、`image_resolution=[224,224]`）及 `Warm median: rtt=...ms gpu=...ms net=...ms` 正常。
+
+3. **机器人主机先以默认 `"dry_run": true` 预检，通过后改为 `false` 上真机**：
+   ```bash
+   # (1) 纯 SFT 真机评估（对应 GPU 模式 A）
+   python scripts/infer_rlt_stage2_pi05.py \
+     --config configs/infer_pi05_tactile_remote.json --vla_only
+
+   # (2) Stage-2 在线 RL 训练（对应 GPU 模式 B）
+   python scripts/train_rlt_stage2_pi05.py \
+     --config configs/stage2_pi05_tactile_remote.json
+
+   # (3) Stage-2 部署推理（对应 GPU 模式 B）
+   python scripts/infer_rlt_stage2_pi05.py \
+     --config configs/infer_pi05_tactile_remote.json \
+     --resume_from outputs/rlt_stage2_tactile_remote/final_checkpoint.pt
+   ```
+
+**远程模式常见问题速查**：
+
+| 现象 | 原因 | 处理方式 |
+| :--- | :--- | :--- |
+| `train_rlt_stage2_pi05.py` 启动报错 `mode='vla_only'` | GPU 端未加载 `--rlt_checkpoint` | 重启 `rlt_remote_server.py` 并传入 Stage-1 `best_checkpoint.pt` |
+| 日志打印 `[REMOTE-WATCHDOG k/3] ... -> holding follower pose` | 公网抖动、GPU 推理超时或 SSH 隧道断开 | 机械臂已自动 `HOLD`；检查 `tmux attach -t rlt_tunnel` 与 GPU 端日志，必要时调大 `--remote_timeout_s` |
+| `provenance` / `stats_source` 不匹配 | 本地配置手动填了与训练机不同的 `stats_path` | 保持远程配置 `"stats_path": ""` 以自动继承服务端 `hello` 的 `stats` 与 `stats_source` |
+| 报错 `Incomplete standalone PI0.5 checkpoint` | 直接传了 LoRA adapter 目录而非合并后的完整权重 | 先运行 `merge_pi05_lora.py` 生成含 `model.safetensors` 的独立目录 |
+| SSH 连续高频建连偶发 `Connection closed by ... port 6024` | 公网 NAT/防爆破限频 | 使用单条持久 `ssh -L` 隧道（`run_remote_tunnel.sh`）常驻，避免频繁重连；触发限频后静候 ~25 s |
 
 ---
 
@@ -615,22 +805,26 @@ python scripts/export_rlt_pretrained.py \
 
 ## 6. 当前验证状态、已知边界与面试提炼
 
-### 6.1 本机已完成验证
+### 6.1 三端已完成验证（基线 `d57bc8b`）
 
 | 检查项 | 执行环境 | 命令 / 范围 | 结果 |
 | :--- | :--- | :--- | :--- |
-| **语法编译** | Python 3.13.5 (`base`) | `python -m py_compile`（全部 18 个新增/修改 `.py`） | **全部通过**（`exit 0`） |
-| **JSONC 键校验** | Python 3.13.5 (`base`) | AST 解析 `add_argument` 核对 `stage2_pi05_tactile.json`（70 键）与 `infer_pi05_tactile.json`（79 键） | **`unknown=[]` 全部匹配** |
-| **Python 3.8 兼容性** | Python 3.8.20 (`touchsim`) | 共享驱动 mock 并行 tare/read + `so101_tools/paxini_tactile.py --config ... --mock --check` | **通过**（`rot90=1`, `100.4/100.7 Hz`, 0 错帧） |
-| **真机双传感器联调** | Python 3.8.20 (`touchsim`) | `so101_tools/paxini_tactile.py --check` + 实时 Web 工作台 | **通过**（`99.9/100.0 Hz`, 0 错帧，峰值 RTT ~1 ms / 991 Hz） |
-| **单元测试** | Python 3.13.5 (`base`) | `pytest tests/test_paxini_tactile.py -v` | **6 passed, 5 skipped**（本机无 `torch`，5 条 PyTorch 单测自动跳过） |
+| **语法编译 & Shell 检查** | Mac Python 3.13.5 / zsh | `py_compile`（全部新增/修改 `.py`）+ `bash -n so101_tools/run_remote_tunnel.sh` | **全部通过**（`exit 0`） |
+| **JSONC 键校验** | Mac Python 3.13.5 | AST 核对本地配置（70/79 键）与远程配置 `infer_pi05_tactile_remote.json`（83 键）、`stage2_pi05_tactile_remote.json`（74 键） | **`missing=[]` 全部匹配** |
+| **Python 3.8 兼容性** | Mac Python 3.8.20 (`touchsim`) | 共享驱动 mock 并行 tare/read + `so101_tools/paxini_tactile.py --config ... --mock --check` | **通过**（`rot90=1`, `100.4/100.7 Hz`, 0 错帧） |
+| **真机双传感器联调** | Mac Python 3.8.20 (`touchsim`) | `so101_tools/paxini_tactile.py --check` + 实时 Web 工作台 | **通过**（`99.9/100.0 Hz`, 0 错帧，峰值 RTT ~1 ms / 991 Hz） |
+| **Mac 本地单测** | Mac Python 3.13.5 (`base`) | `pytest tests/test_remote_pi05.py tests/test_paxini_tactile.py -v` | `test_remote_pi05`: **7 passed, 2 skipped**；`test_paxini_tactile`: **6 passed, 5 skipped**（无 `torch` 自动跳过） |
+| **机器人主机端到端预检** | `192.168.50.3` `rlt`（`torch 2.11.0+cpu`, `cv2 4.13.0`） | `resize_with_pad_torch` 对齐、JPEG RGB 顺序、`--probe`、`RemotePI05Client.infer()`、`infer --vla_only --dry_run`、`stage2` 拒绝 `vla_only`、`stage2 --dry_run` | **7/7 全部通过**（`mean_diff = 0.271 uint8`） |
+| **GPU 主机全量回归测试** | `180.163.75.205` `rlt`（`torch 2.10.0+cu128`, `CUDA_VISIBLE_DEVICES=""`） | 全部 7 个 pytest 文件（含 `test_remote_pi05.py` 端到端 `dry_run`） | **`53 passed, 0 failed, 0 skipped`（`24.86s`）** |
+| **Pi0.5 权重与 LoRA 合并** | `180.163.75.205` `rlt` | JAX→PyTorch 转换、PaliGemma tokenizer 逐 token 核验、2-GPU DDP+LoRA 压测与 `merge_pi05_lora.py` `strict=True` 重载 | **通过**（`All keys loaded successfully!`, 零样本 loss `0.1536`, merge Δ=`1.20e-3`） |
 
-### 6.2 GPU 训练机首次同步必跑回归测试
+### 6.2 后续改动回归测试命令
 
-将仓库同步至安装了 `torch` 与 `lerobot` 的 GPU 训练机后，**第一步**执行：
+每次同步仓库后，在安装了 `pytest`、`torch` 与 `lerobot` 的环境执行（GPU 正在训练时加 `CUDA_VISIBLE_DEVICES=""`）：
 
 ```bash
-pytest \
+CUDA_VISIBLE_DEVICES="" pytest \
+  tests/test_remote_pi05.py \
   tests/test_paxini_tactile.py \
   tests/test_pi05_rlt_paper_heads.py \
   tests/test_pi05_rlt_paper_stage1.py \
@@ -639,7 +833,7 @@ pytest \
   tests/test_export_helpers.py -v
 ```
 
-验收目标：全部 **PASSED（0 failed, 0 skipped）**，同时确认纯视觉旧契约与触觉新契约均无回归。
+验收目标：全部 **PASSED（`53 passed, 0 failed, 0 skipped`）**，同时确认纯视觉旧契约、触觉契约与远程 `RLTP` v1 契约均无回归。
 
 ### 6.3 已知边界与可选增强脚本
 
