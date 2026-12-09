@@ -1,6 +1,6 @@
 # SO-101 双指帕西尼触觉 × RL-Token (π0.5) 开发文档与实验指南
 
-> **文档版本**：v1.1（2026-12-09，新增双卡 DDP+LoRA 微调记录与远程 Client-Server 推理/在线 RL 全链路指南）  
+> **文档版本**：v1.2（2026-12-09，补充 30k/18k LoRA 合并验收与首轮纯视觉真机插孔评测实录 13/16）  
 > **代码基线**：`RL-Token-Pi05-open` commit `d57bc8b`（含 `v0.1.0` 触觉集成、`v0.1.2` 实机重标定、`d57bc8b` 远程 TCP Server/Client）  
 > **参考论文**：*RL Token: Bootstrapping Online RL with Vision-Language-Action Models*（arXiv:2604.23073v2）  
 > **目标硬件**：SO-101 机械臂（6 自由度：5 关节 + 1 夹爪）+ 2× 帕西尼 Paxini MC-M2020-Elite（3×3×3D 力触觉阵列）  
@@ -50,7 +50,8 @@
   - [5.1 渐进式实验路线（6 周里程碑）](#51-渐进式实验路线6-周里程碑)
   - [5.2 核心消融实验矩阵](#52-核心消融实验矩阵)
   - [5.3 量化评估指标体系](#53-量化评估指标体系)
-  - [5.4 实验日志记录模板](#54-实验日志记录模板)
+  - [5.4 实验日志记录模板与首轮真机评测实录](#54-实验日志记录模板与首轮真机评测实录)
+    - [5.4.1 首轮真机评测详录：`run_01` — π0.5 LoRA SFT (030000，纯视觉无触觉)](#541-首轮真机评测详录run_01--π05-lora-sft-030000纯视觉无触觉)
   - [5.5 常见异常与调参速查](#55-常见异常与调参速查)
 - [6. 当前验证状态、已知边界与面试提炼](#6-当前验证状态已知边界与面试提炼)
   - [6.1 三端已完成验证（基线 `d57bc8b`）](#61-三端已完成验证基线-d57bc8b)
@@ -777,18 +778,63 @@ python scripts/export_rlt_pretrained.py \
 6. **关键阶段分类器指标**：留出集 `val_acc`、F1、ON/OFF 边界帧误差（frames）与抖动次数。
 7. **视觉退化鲁棒性**：人工遮挡腕部相机镜头 30%~50% 或改变光照后的成功率保持率。
 
-### 5.4 实验日志记录模板
+### 5.4 实验日志记录模板与首轮真机评测实录
 
-```markdown
-| Run ID | 方案 | 训练回合数 | 总 Updates | 标准 SR (x/20) | 偏移±5mm SR | 遮挡 SR | 平均 Peak Fz | Shield 步数 | HIL 占比 | 平均插孔耗时(s) | 备注 |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
-| run_01 | SFT (π0.5) | 0 | 0 | /20 | /20 | /20 | | — | — | | 基底检查点 step= |
-| run_02 | V0 (Pure Vis) | 60 | | /20 | /20 | /20 | | | | | |
-| run_03 | V1a (Concat) | 60 | | /20 | /20 | /20 | | | | | |
-| run_04 | V1b (FiLM) | 60 | | /20 | /20 | /20 | | | | | |
-| run_05 | V2 (+AdapBC) | 60 | | /20 | /20 | /20 | | | | | |
-| run_06 | V3 (Full VT) | 60 | | /20 | /20 | /20 | | | | | |
-```
+| Run ID | 方案 | 训练回合数 | 总 Updates | 标准 SR | 偏移±5mm SR | 遮挡 SR | 平均 Peak Fz | Shield 步数 | HIL 占比 | 备注 |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **run_01** | **SFT (π0.5 LoRA, 无触觉)** | 0 | 0 | **13/16 (81.25%)** | 待测 | 待测 | **185.2** (max 202.0) | **0** | — | 基底 `030000`（8.47 ep），失败集中在前 5 次，未入孔时能视觉微调重插 |
+| run_02 | V0 (Pure Vis) | 60 | | /20 | /20 | /20 | | | | |
+| run_03 | V1a (Concat) | 60 | | /20 | /20 | /20 | | | | |
+| run_04 | V1b (FiLM) | 60 | | /20 | /20 | /20 | | | | |
+| run_05 | V2 (+AdapBC) | 60 | | /20 | /20 | /20 | | | | |
+| run_06 | V3 (Full VT) | 60 | | /20 | /20 | /20 | | | | |
+
+#### 5.4.1 首轮真机评测详录：`run_01` — π0.5 LoRA SFT (`030000`，纯视觉无触觉)
+
+- **评测日期与任务**：`2026-12-09`，SO-101 黑色试管抓取并插入白色试管架孔位（`"Pick up the black test tube and insert it into the hole in the white rack"`）。
+- **测试结论**：实机连续测试 **16 次，成功 13 次（成功率 `81.25%`）**。
+  - **失败分布**：主要失败集中在前 5 次内（初期位置/场景磨合阶段），后 11 次表现高度稳定。
+  - **闭环行为特征**：在插孔阶段出现首次未直接入孔的情况时，模型不会死卡不动，而是会基于视觉反馈主动微调姿态并重新对准再次插入。
+
+**1. 模型与训练参数清单**
+
+| 类别 | 参数项 | 实测配置 / 数值 |
+| :--- | :--- | :--- |
+| **基底与微调方式** | 预训练基底 / 微调方法 | `pi05_base`（JAX→PyTorch）+ **PEFT LoRA**（`r=16, lora_alpha=32`，可训练 `28.76M` 参数） |
+| **可训练模块** | LoRA 目标层 / 全量训练层 / 冻结层 | VLM `language_model` + `gemma_expert` `q/k/v/o/gate/up/down_proj` + `multi_modal_projector.linear`；全量 `action_{in,out}_proj` + `time_mlp_{in,out}`；**冻结 `vision_tower`** |
+| **输入模态** | 策略输入 / 触觉状态 | **纯视觉（`top` + `wrist` 224×224）+ 6D `observation.state`，未向策略输入触觉** |
+| **训练集** | 数据集与规模 | `local/so101_test_tube_tactile_80ep`（80 eps / 28,334 frames / 30 fps，`top` MJPG + `wrist` YUYV `640×480`） |
+| **并行与批量** | 硬件 / 精度 / 有效 Batch Size | 2× RTX 3090 (24 GB) DDP，`bfloat16` + `gradient_checkpointing=true`；`bs=4/gpu × 2 GPU × grad_accum=2`（**有效 `bs=16`**） |
+| **步数与学习率** | 总步数 / Epoch / LR 调度 | `30,000` micro-batch steps（`240K` samples，**`8.47 epochs`**，耗时 `12:32:15`，`1.50 s/step`，显存 `10.43 GB/卡`）；`lr=1e-4` → 余弦衰减至 `1e-5`（`warmup=1000, decay=30000`） |
+| **收敛与合并验收** | 终期 Loss / 合并权重 / 离线误差 | `030000` 窗口均值 `loss = 0.0084 ± 0.0022`（末步 `0.006`，`grad_norm=0.112`，0 NaN）；合并至 `/work/loopkok/outputs/pi05_merged_030000/pretrained_model`（`8.8 GiB`），`strict=True` 全键通过，vs PEFT `Δloss=5.0e-5`；数据集第 100 帧 `step0 MAE = 0.414°`，50 步 chunk `MAE = 1.167°`（另合并 `018000` 留作对照：`step0 MAE = 1.637°` / 50 步 `MAE = 2.139°`） |
+
+**2. 真机推理部署与被动触觉遥测**
+
+- **推理部署配置**：GPU 端 `180.163.75.205` GPU 1 运行 `rlt_remote_server.py`（`mode=vla_only`，`dtype=bfloat16`，`10` 步流匹配去噪，峰值显存 **`8.83 GiB / 24 GiB`**）；机器人端 `192.168.50.3` 经 `ssh -L 127.0.0.1:18090` 隧道运行 `infer_rlt_stage2_pi05.py --config configs/infer_pi05_tactile_remote.json --vla_only`（`replan_every_window=false`，每 50 步整 chunk 执行，目标控制帧率 `30 Hz`，`steps_per_episode=1500`，日志目录 `outputs/eval_sft_030000_r1/train.log`）。
+- **被动触觉安全监测**（双指 Paxini 仅后台 100 Hz 采集与本地硬护盾兜底，不输入策略）：
+  - 启动自动清零：`left` 62 帧 / `right` 61 帧，`max_offset=0.00`，`max_std=0.000`。
+  - 完整记录的前 4 个回合单回合峰值法向力 `peakFz`：**`202.0 / 162.0 / 190.0 / 187.0`**（均值 **`185.2`**，中位 **`188.5`**，最大 **`202.0`**）；本地硬安全护盾（`215.0`）触发 **`0` 次**（零误触发）。
+  - **关键观察**：4 回合中有 3 回合的 `peakFz` 已触及或超过 `v0.1.2` 软过载阈值 `185.0`（最高 `202.0`），说明纯视觉 SFT 虽能靠视觉重调完成插入，但接触力偏大；这为后续加入触觉 RL-Token 验证“降接触力 + 提偏位/遮挡鲁棒性”建立了清晰的量化基线。
+
+**3. 本次真机评估实测远程通信与推理延迟参数**
+
+链路：`robot@192.168.50.3`（8 核 CPU）↔ 加密 `ssh -L` 隧道（`Compression=no`）↔ `loopkok@180.163.75.205:6024`（RTX 3090 GPU 1，`127.0.0.1:18090`）。
+
+本次评估共稳定执行 **`150` 次远端 `π0.5` chunk RPC**（`#1 ~ #150`，`skip_diff=False`），**`0` 次超时、`0` 次断线、`0` 次看门狗触发**。下表为 `outputs/eval_sft_030000_r1/train.log` 中 7 个等间隔采样点（`#1, #25, #50, #75, #100, #125, #150`）的实测统计，并与离线/夜间无干扰基准对照：
+
+| 通信 / 推理指标 | 最小值 | 中位 (p50) | 均值 | P95 | 最大值 | 备注 / 对比基线 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **端到端总 RTT（`rtt_ms`）** | `356.2 ms` | **`614.3 ms`** | `631.7 ms` | `1149.0 ms` | `1352.0 ms` | 平稳期 `356–402 ms`；白天公网偶发抖动 |
+| **远端 GPU 推理（`gpu_ms`）** | `289.4 ms` | **`295.9 ms`** | `299.2 ms` | `317.1 ms` | `322.5 ms` | RTX 3090 `bf16` 10 步去噪极稳（离线中位 `290.6 ms`） |
+| **公网隧道网络耗时（`net_ms`）** | `60.3 ms` | **`324.9 ms`** | `332.4 ms` | `849.9 ms` | `1055.2 ms` | 夜间空载基准 `p50=30.5 ms / max=35.9 ms`；白天公网波动显著但远低于 `5.0 s` 超时 |
+| **本地图像缩放+JPEG 编码（`enc_ms`）** | `2.2 ms` | **`2.3 ms`** | `2.5 ms` | `3.1 ms` | `3.3 ms` | `192.168.50.3` CPU，2× `640×480→224×224` Q=95 |
+| **上行载荷（`tx_KB`）** | `27.0 KB` | **`32.3 KB`** | `31.9 KB` | `34.3 KB` | `34.5 KB` | 实拍双目 JPEG95 + 6D state |
+| **下行载荷（`rx_KB`）** | `5.4 KB` | **`5.4 KB`** | `5.4 KB` | `5.4 KB` | `5.4 KB` | `raw_actions (1,50,6) fp32` + `z_rl (1,2048) fp16` |
+| **有效执行吞吐** | — | — | `4.1–4.5 s / 100 帧` | — | — | 每 100 帧含 2 次远端推理，折合有效控制率 **`~22–24 Hz`** |
+
+**4. 本次实测暴露的两项交互体验优化点（后续测试直接规避）**
+- **回合时长与静默控制台**：配置默认 `steps_per_episode=1500`（约 `63 s`）远长于实际单次插孔耗时（`11–15 s`），且终端默认屏蔽 `[INFO]` 步数日志；后续测试建议传 `--steps_per_episode 500`（约 `18–20 s`），插完后直接按 **`f`** 立即结束本回合，另开终端 `tail -f outputs/.../train.log` 实时观测进度。
+- **回合间复位等待 15 秒**：脚本启动时捕获 Leader 主臂姿态作为复位目标，本次启动时 Leader 处于折叠限位（`wrist_flex=78.64°` 超出训练 99 分位 `65.97°`），导致 Follower 复位误差恒定卡在 `12.6°–13.8° > 5.0°`，每次按 `y` 均强制跑满 2 轮 × `7.3 s` = `14.6 s`。后续启动前将 Leader 先摆至与 `ep00_start` 一致的工作初姿，并传 `--reset_steps 35 --reset_dt 0.04 --reset_tolerance_deg 10.0 --reset_max_passes 1`（复位降至 `1.4 s`），或使用 `--manual_positioning`。
 
 ### 5.5 常见异常与调参速查
 
@@ -800,6 +846,7 @@ python scripts/export_rlt_pretrained.py \
 | `Stage 2` 训练启动报 `provenance does not match` | 续训时修改了 `tactile_fusion`、`tactile_embed_dim`、`contact_adaptive_bc` 或 Stage 1 路径 | 续训必须保持与 checkpoint 一致的超参与路径；更换方案请清空 `resume_from` 并指向新的 `output_dir` |
 | 夹持读数出现负漂移或偏载突变 | 传感器贴片松动、上电未预热或带物体状态下触发了自动 `tare` | 每次开机静置 3~5 s；使用 `--manual_positioning` 时手动确认夹爪空载 |
 | Stage 1 `--use_tactile` 报错缺 `tactile.mmap` | 缓存是旧版纯视觉脚本生成，或数据集不含 `observation.tactile` | 重新执行 Step 4 `precompute_pi05_embeddings.py` |
+| `infer` 评测回合结束要等 ~60 s 且按 `y` 后等 ~15 s 报 `Reset failed (13°)` | `steps_per_episode=1500` 过长且终端隐藏 `[INFO]`；启动时 Leader 塌在限位导致复位目标不可达、跑满 2 轮 `90×0.08s` | 插完按 `f` 提前结束或传 `--steps_per_episode 500`；启动前将 Leader 摆至工作初姿并传 `--reset_steps 35 --reset_dt 0.04 --reset_max_passes 1`（或 `--manual_positioning`） |
 
 ---
 
@@ -816,7 +863,8 @@ python scripts/export_rlt_pretrained.py \
 | **Mac 本地单测** | Mac Python 3.13.5 (`base`) | `pytest tests/test_remote_pi05.py tests/test_paxini_tactile.py -v` | `test_remote_pi05`: **7 passed, 2 skipped**；`test_paxini_tactile`: **6 passed, 5 skipped**（无 `torch` 自动跳过） |
 | **机器人主机端到端预检** | `192.168.50.3` `rlt`（`torch 2.11.0+cpu`, `cv2 4.13.0`） | `resize_with_pad_torch` 对齐、JPEG RGB 顺序、`--probe`、`RemotePI05Client.infer()`、`infer --vla_only --dry_run`、`stage2` 拒绝 `vla_only`、`stage2 --dry_run` | **7/7 全部通过**（`mean_diff = 0.271 uint8`） |
 | **GPU 主机全量回归测试** | `180.163.75.205` `rlt`（`torch 2.10.0+cu128`, `CUDA_VISIBLE_DEVICES=""`） | 全部 7 个 pytest 文件（含 `test_remote_pi05.py` 端到端 `dry_run`） | **`53 passed, 0 failed, 0 skipped`（`24.86s`）** |
-| **Pi0.5 权重与 LoRA 合并** | `180.163.75.205` `rlt` | JAX→PyTorch 转换、PaliGemma tokenizer 逐 token 核验、2-GPU DDP+LoRA 压测与 `merge_pi05_lora.py` `strict=True` 重载 | **通过**（`All keys loaded successfully!`, 零样本 loss `0.1536`, merge Δ=`1.20e-3`） |
+| **Pi0.5 权重与 LoRA 合并** | `180.163.75.205` `rlt` | JAX→PyTorch 转换、PaliGemma tokenizer 逐 token 核验、30k 双卡 DDP+LoRA 训练与 `030000`/`018000` 独立合并重载 | **通过**（`All keys loaded successfully!`，`030000` merge `Δloss=5.0e-5`，帧 100 `MAE=0.414°`，RTX 3090 `290.6 ms / 8.83 GiB`） |
+| **首轮远程纯视觉 SFT 评测** | `192.168.50.3` ↔ `180.163.75.205` | `030000` `vla_only` 真机插孔评测（16 次尝试 / 150 次远端 chunk RPC） | **13/16（81.25%）**，0 超时 / 0 断连 / 0 护盾误触发（`peakFz 162–202`） |
 
 ### 6.2 后续改动回归测试命令
 
