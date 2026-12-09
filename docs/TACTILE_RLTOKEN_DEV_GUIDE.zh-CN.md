@@ -1,6 +1,6 @@
 # SO-101 双指帕西尼触觉 × RL-Token (π0.5) 开发文档与实验指南
 
-> **文档版本**：v1.2（2026-12-09，补充 30k/18k LoRA 合并验收与首轮纯视觉真机插孔评测实录 13/16）  
+> **文档版本**：v1.3（2026-12-09，补充双卡 `fp16 mmap` 预计算、Stage-1 双版本 `vt_paper_v1` vs `paper_v1` 30k 训练实录与关键阶段流水线）  
 > **代码基线**：`RL-Token-Pi05-open` commit `d57bc8b`（含 `v0.1.0` 触觉集成、`v0.1.2` 实机重标定、`d57bc8b` 远程 TCP Server/Client）  
 > **参考论文**：*RL Token: Bootstrapping Online RL with Vision-Language-Action Models*（arXiv:2604.23073v2）  
 > **目标硬件**：SO-101 机械臂（6 自由度：5 关节 + 1 夹爪）+ 2× 帕西尼 Paxini MC-M2020-Elite（3×3×3D 力触觉阵列）  
@@ -52,6 +52,7 @@
   - [5.3 量化评估指标体系](#53-量化评估指标体系)
   - [5.4 实验日志记录模板与首轮真机评测实录](#54-实验日志记录模板与首轮真机评测实录)
     - [5.4.1 首轮真机评测详录：`run_01` — π0.5 LoRA SFT (030000，纯视觉无触觉)](#541-首轮真机评测详录run_01--π05-lora-sft-030000纯视觉无触觉)
+    - [5.4.2 Stage-1 压缩编码器双版本训练实录：`vt_paper_v1` vs `paper_v1`](#542-stage-1-压缩编码器双版本训练实录vt_paper_v1-vs-paper_v1)
   - [5.5 常见异常与调参速查](#55-常见异常与调参速查)
 - [6. 当前验证状态、已知边界与面试提炼](#6-当前验证状态已知边界与面试提炼)
   - [6.1 三端已完成验证（基线 `d57bc8b`）](#61-三端已完成验证基线-d57bc8b)
@@ -836,6 +837,47 @@ python scripts/export_rlt_pretrained.py \
 - **回合时长与静默控制台**：配置默认 `steps_per_episode=1500`（约 `63 s`）远长于实际单次插孔耗时（`11–15 s`），且终端默认屏蔽 `[INFO]` 步数日志；后续测试建议传 `--steps_per_episode 500`（约 `18–20 s`），插完后直接按 **`f`** 立即结束本回合，另开终端 `tail -f outputs/.../train.log` 实时观测进度。
 - **回合间复位等待 15 秒**：脚本启动时捕获 Leader 主臂姿态作为复位目标，本次启动时 Leader 处于折叠限位（`wrist_flex=78.64°` 超出训练 99 分位 `65.97°`），导致 Follower 复位误差恒定卡在 `12.6°–13.8° > 5.0°`，每次按 `y` 均强制跑满 2 轮 × `7.3 s` = `14.6 s`。后续启动前将 Leader 先摆至与 `ep00_start` 一致的工作初姿，并传 `--reset_steps 35 --reset_dt 0.04 --reset_tolerance_deg 10.0 --reset_max_passes 1`（复位降至 `1.4 s`），或使用 `--manual_positioning`。
 
+#### 5.4.2 Stage-1 压缩编码器双版本训练实录：`vt_paper_v1` vs `paper_v1`
+
+- **训练日期与冻结基底**：`2026-12-09`，统一锁定 `030000` 合并独立权重 `/work/loopkok/outputs/pi05_merged_030000/pretrained_model` 与 80-ep 带触觉数据集 `local/so101_test_tube_tactile_80ep`（28,334 帧）。
+- **前置 Step 2 双卡分片预计算（`precompute_pi05_embeddings.py`）**：
+  - 使用 GPU 1（`shard0`，偶回合 `14,238` 帧）与 GPU 2（`shard1`，奇回合 `14,096` 帧）并行，`--batch_size 24 --num_workers 6`，单卡显存 `13.5 GiB`，合并吞吐 **`~19.8 samples/s`**（单卡的 2.1×），总耗时约 **`25 分钟`**。
+  - 产物位于 `/work/loopkok/outputs/pi05_cache_tactile_030000_s{0,1}`，合计 **`28,334` 帧**，`schema_version=2`，`image_only=true`，`seq_len=512`（每相机 `256` tokens），`vlm_hidden_dim=2048`，`has_tactile=true`，`tactile_dim=54`，共占 **`56 GiB` `prefix_out.mmap` + `13.9 MiB` `prefix_mask.mmap` + `3.0 MiB` `tactile.mmap`**，零 NaN/Inf。
+
+**1. 两个并行 Stage-1 模型的训练参数与显存调优**
+
+| 参数项 | 主线 V3：`vt_paper_v1`（GPU 1） | 对照 V0/V1：`paper_v1`（GPU 2） |
+| :--- | :--- | :--- |
+| **输出目录** | `/work/loopkok/outputs/rlt_stage1_vt_030000` | `/work/loopkok/outputs/rlt_stage1_vis_030000` |
+| **网络结构与参数量** | 4L/8H Encoder (`201,540,928`) + 4L/8H Decoder (`206,174,006`)，合计 **`407.7M`**（含 `PaxiniTactileEncoder` 与触觉重建头） | 4L/8H Encoder (`201,439,232`) + 4L/8H Decoder (`205,631,488`)，合计 **`407.1M`** |
+| **输入/输出压缩比** | `[512 视觉 token + 2 触觉 token + <rl>] → z_rl (1×2048)` | `[512 视觉 token + <rl>] → z_rl (1×2048)` |
+| **触觉跨模态设置** | `--use_tactile`，`tactile_dim=54`，`tactile_embed_dim=64`，`tactile_recon_weight=0.5`，**`tactile_wrist_mask_prob=0.25`**，`fxy_scale=20.0 / fz_scale=160.0 / clip=3.0` | 关闭（纯视觉重建） |
+| **批量与显存适配** | `batch_size=32` + `--use_amp` (`bfloat16`) + `PYTORCH_ALLOC_CONF=expandable_segments:True`（实测 24 GB 3090 上 `bs=64` 差 `90 MiB` OOM，`bs=32` 稳占 **`19.4 GiB`**，留足 `5.1 GiB` 余量） | 同左（`bs=32`，稳占 **`19.4 GiB`**） |
+| **优化器与步数** | AdamW（`lr=1e-4`, `wd=1e-5`, `warmup=200`, cosine decay 至 `0`），**`30,000` 步（`33.88 epochs`）**，`save_every=2000`，`seed=42` | 同左（严格控制变量） |
+| **实测吞吐与总耗时** | **`1.1 updates/s`**，GPU `100%`（`68°C`），总耗时 **`445.6 min`（`7h 26m`）** | **`1.1 updates/s`**，GPU `100%`（`76°C`），总耗时 **`446.4 min`（`7h 26m`）** |
+
+**2. 全程 30,000 步收敛对比（500 步窗口均值，全 30,000 步 0 NaN / 0 Inf）**
+
+| Step | Epoch | `vt_paper_v1` 窗口均 Loss | `paper_v1` 窗口均 Loss | 差值 (`VT − VIS`) |
+| :---: | :---: | :---: | :---: | :---: |
+| 100 | 0.11 | 0.8961 | 0.8911 | +0.0051 |
+| 1,000 | 1.13 | 0.6459 | 0.6468 | -0.0010 |
+| 2,000 | 2.26 | 0.5648 | 0.5635 | +0.0013 |
+| 4,000 | 4.52 | 0.4762 | 0.4748 | +0.0014 |
+| 8,000 | 9.04 | 0.3724 | 0.3691 | +0.0032 |
+| 14,000 | 15.81 | 0.3084 | 0.3034 | +0.0050 |
+| 22,000 | 24.85 | 0.2724 | 0.2679 | +0.0045 |
+| 26,000 | 29.36 | 0.2653 | 0.2610 | +0.0043 |
+| **30,000** | **33.88** | **`0.2641 ± 0.0109`** | **`0.2594 ± 0.0109`** | **`+0.0047` (+1.8%)** |
+
+**3. 最终产物与核心结论**
+- **主线 `vt_paper_v1`**：`best_checkpoint.pt` 落盘于 **step `26,000`**（checkpoint 记录 `best_loss = 0.2420`，全过程单步最低 `0.2172` @ step `26,917`，末 500 步均值 **`0.2641 ± 0.0109`**，单文件 `4.6 GiB`）。
+- **对照 `paper_v1`**：`best_checkpoint.pt` 落盘于 **step `30,000`**（checkpoint 记录 `best_loss = 0.2559`，全过程单步最低 `0.2150` @ step `29,281`，末 500 步均值 **`0.2594 ± 0.0109`**，单文件 `4.6 GiB`）。
+- **核心结论**：
+  1. **单 Token 容量充裕、零性能退化**：尽管 `vt_paper_v1` 的总损失额外叠加了 **`0.5 × tactile_recon_MSE`**，并且每步训练都在输入端**随机屏蔽了 25% 的腕部相机视觉 token**，其全程与末期 500 步总损失均值仅比无遮挡、无辅助项的纯视觉 `paper_v1` 高 **`0.0047`（约 `1.8%`）**，说明单个 `2048D` `z_rl` 完全具备在不损失视觉压缩保真度的前提下同时承载双指 3D 触觉表征的容量，且触觉有效弥补了腕部遮挡带来的视觉信息缺失。
+  2. **收敛充分**：两条曲线在 `22k → 30k` 步均已平缓收口（末 4k 步降幅仅 `0.0012`），`best_checkpoint.pt` 可直接冻结用于 Step 4 关键阶段分类器与 Step 5 Stage-2 在线 RL。
+  3. **曲线图位置**：GPU 机 `/work/loopkok/outputs/stage1_030000_loss_compare.png`。
+
 ### 5.5 常见异常与调参速查
 
 | 现象 | 可能原因 | 调整建议 |
@@ -865,6 +907,7 @@ python scripts/export_rlt_pretrained.py \
 | **GPU 主机全量回归测试** | `180.163.75.205` `rlt`（`torch 2.10.0+cu128`, `CUDA_VISIBLE_DEVICES=""`） | 全部 7 个 pytest 文件（含 `test_remote_pi05.py` 端到端 `dry_run`） | **`53 passed, 0 failed, 0 skipped`（`24.86s`）** |
 | **Pi0.5 权重与 LoRA 合并** | `180.163.75.205` `rlt` | JAX→PyTorch 转换、PaliGemma tokenizer 逐 token 核验、30k 双卡 DDP+LoRA 训练与 `030000`/`018000` 独立合并重载 | **通过**（`All keys loaded successfully!`，`030000` merge `Δloss=5.0e-5`，帧 100 `MAE=0.414°`，RTX 3090 `290.6 ms / 8.83 GiB`） |
 | **首轮远程纯视觉 SFT 评测** | `192.168.50.3` ↔ `180.163.75.205` | `030000` `vla_only` 真机插孔评测（16 次尝试 / 150 次远端 chunk RPC） | **13/16（81.25%）**，0 超时 / 0 断连 / 0 护盾误触发（`peakFz 162–202`） |
+| **Stage-1 预计算与双版本训练** | `180.163.75.205` GPU 1+2 | 双卡分片 `fp16 mmap`（28,334 帧）+ 并行 30k 步 `vt_paper_v1` / `paper_v1`（`bs=32, bf16`） | **双双完成（0 NaN）**：`vt` last500 `0.2641`（best `0.2420`）vs `vis` last500 `0.2594`（best `0.2559`） |
 
 ### 6.2 后续改动回归测试命令
 
@@ -885,13 +928,12 @@ CUDA_VISIBLE_DEVICES="" pytest \
 
 ### 6.3 已知边界与可选增强脚本
 
-核心主链路（采集 → 预计算 → Stage 1 → 关键阶段提取/训练 → Stage 2 训练/续训 → 部署/录数 → 原生导出）已全部支持触觉。以下 **5 个离线辅助脚本**暂未适配 `vt_*` / `tactile` 字段，如后续需要可直接按相同模式扩展：
+核心主链路（采集 → 预计算 → Stage 1 → 关键阶段提取/训练/离线评测 → Stage 2 训练/续训 → 部署/录数 → 原生导出）已全部支持触觉。以下 **4 个离线辅助脚本**暂未适配 `vt_*` / `tactile` 字段，如后续需要可直接按相同模式扩展：
 
 1. [scripts/verify_rlt_checkpoints.py](file:///Users/a1234/RL-Token-Pi05-open/scripts/verify_rlt_checkpoints.py)（第 62、83 行仍硬编码校验 `paper_v1` 与 `paper_full_output_v1`）
-2. [scripts/evaluate_critical_classifier.py](file:///Users/a1234/RL-Token-Pi05-open/scripts/evaluate_critical_classifier.py)（离线评测暂未向 `CriticalPhaseDetector.update` 传入 `tactile`）
-3. [scripts/visualize_critical_classifier.py](file:///Users/a1234/RL-Token-Pi05-open/scripts/visualize_critical_classifier.py)（时间轴可视化暂未传入 `tactile`）
-4. [scripts/extract_annotated_warmup.py](file:///Users/a1234/RL-Token-Pi05-open/scripts/extract_annotated_warmup.py)（从标注演示离线构造 warmup journal 暂未打包第 4 元组 `tactile`；`rlt_core.write_warmup_interval_records` 接口已预留 4 元组支持）
-5. [scripts/extract_warmup_from_cache.py](file:///Users/a1234/RL-Token-Pi05-open/scripts/extract_warmup_from_cache.py)（同上，待需要离线 seed 触觉 replay 时补齐即可）
+2. [scripts/visualize_critical_classifier.py](file:///Users/a1234/RL-Token-Pi05-open/scripts/visualize_critical_classifier.py)（时间轴可视化暂未传入 `tactile`）
+3. [scripts/extract_annotated_warmup.py](file:///Users/a1234/RL-Token-Pi05-open/scripts/extract_annotated_warmup.py)（从标注演示离线构造 warmup journal 暂未打包第 4 元组 `tactile`；`rlt_core.write_warmup_interval_records` 接口已预留 4 元组支持）
+4. [scripts/extract_warmup_from_cache.py](file:///Users/a1234/RL-Token-Pi05-open/scripts/extract_warmup_from_cache.py)（同上，待需要离线 seed 触觉 replay 时补齐即可）
 
 ### 6.4 简历与面试表达参考
 

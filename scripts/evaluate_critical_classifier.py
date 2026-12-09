@@ -126,6 +126,7 @@ def main() -> None:
         labels = features["labels"]
         episodes = features["episode"]
         frames = features["frame"]
+        tactile = features.get("tactile")
         # Manual 'c' boundaries ARE the ground truth on real robot data:
         # rebuild per-episode intervals from the expanded labels.
         annotations = {}
@@ -154,6 +155,7 @@ def main() -> None:
         labels = data["labels"].astype(np.int64)
         episodes = data["episode"].astype(np.int64)
         frames = data["frame"].astype(np.int64)
+        tactile = data["tactile"].astype(np.float32) if "tactile" in data.files else None
         annotations = load_annotation_intervals(json.loads(str(data["annotations"])))
         annotated_episodes = sorted(annotations)
         val_episodes = set(annotated_episodes[:args.val_episodes])
@@ -174,6 +176,7 @@ def main() -> None:
         order = np.argsort(frames[mask])
         ep_z = z_rl[mask][order]
         ep_p = proprio[mask][order]
+        ep_tac = tactile[mask][order] if tactile is not None else None
         ep_labels = labels[mask][order]
         ep_frames = frames[mask][order]
 
@@ -182,8 +185,9 @@ def main() -> None:
         detector.reset()
         detected_state = False
         preds = []
-        for z, p, label in zip(ep_z, ep_p, ep_labels):
-            candidate = detector.update(z, p)
+        for idx, (z, p, label) in enumerate(zip(ep_z, ep_p, ep_labels)):
+            tac_i = ep_tac[idx] if (ep_tac is not None and getattr(detector, "tactile_dim", 0) > 0) else None
+            candidate = detector.update(z, p, tactile=tac_i)
             if candidate is not None:
                 detected_state = candidate
             preds.append(detected_state)
