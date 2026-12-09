@@ -106,11 +106,12 @@
   // ── 9. Critical phase & automatic visuo-tactile detection ──────────
   "critical_frames_dir": "",
   "save_critical_frames": true,
-  "auto_critical": false,
-  "critical_classifier": "",          // copy critical_clf_vt.pt locally if using auto_critical=true
-  "auto_critical_threshold_on": 0.5,
-  "auto_critical_threshold_off": 0.35,
+  "auto_critical": false,             // pass --auto_critical --critical_classifier outputs/critical_clf_vt_030000.pt (or set true below)
+  "critical_classifier": "",          // trained classifier on 192.168.50.3: "outputs/critical_clf_vt_030000.pt"
+  "auto_critical_threshold_on": 0.60,
+  "auto_critical_threshold_off": 0.40,
   "auto_critical_smooth_steps": 5,
+  "auto_critical_start_delay_steps": 90,  // mute initial 3.0s grasp force spike (earliest critical start across 80 eps = frame 130)
   "auto_critical_override_cooldown": 3.0,
 
   // ── 10. Output & run mode ──────────────────────────────────────────

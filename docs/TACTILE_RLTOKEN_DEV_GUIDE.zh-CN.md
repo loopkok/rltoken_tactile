@@ -53,6 +53,7 @@
   - [5.4 实验日志记录模板与首轮真机评测实录](#54-实验日志记录模板与首轮真机评测实录)
     - [5.4.1 首轮真机评测详录：`run_01` — π0.5 LoRA SFT (030000，纯视觉无触觉)](#541-首轮真机评测详录run_01--π05-lora-sft-030000纯视觉无触觉)
     - [5.4.2 Stage-1 压缩编码器双版本训练实录：`vt_paper_v1` vs `paper_v1`](#542-stage-1-压缩编码器双版本训练实录vt_paper_v1-vs-paper_v1)
+    - [5.4.3 关键阶段标注与三组分类器消融实录（Step 4a–4d）](#543-关键阶段标注与三组分类器消融实录step-4a4d)
   - [5.5 常见异常与调参速查](#55-常见异常与调参速查)
 - [6. 当前验证状态、已知边界与面试提炼](#6-当前验证状态已知边界与面试提炼)
   - [6.1 三端已完成验证（基线 `d57bc8b`）](#61-三端已完成验证基线-d57bc8b)
@@ -878,6 +879,27 @@ python scripts/export_rlt_pretrained.py \
   2. **收敛充分**：两条曲线在 `22k → 30k` 步均已平缓收口（末 4k 步降幅仅 `0.0012`），`best_checkpoint.pt` 可直接冻结用于 Step 4 关键阶段分类器与 Step 5 Stage-2 在线 RL。
   3. **曲线图位置**：GPU 机 `/work/loopkok/outputs/stage1_030000_loss_compare.png`。
 
+#### 5.4.3 关键阶段标注与三组分类器消融实录（Step 4a–4d）
+
+- **Step 4a 人工标注质量审计（`outputs/critical_annotations.json`）**：
+  - 覆盖 **`80 / 80` 回合（100%）**，严格每回合 1 个连续区间（`0` 漏标、`0` 多段、`0` 越界、`0` 离群点）；
+  - 正帧占比 **`7,712 / 28,334`（`27.2%`）**；`start_frame` `min=130 / p50=163 / max=214`，`end_frame` `min=196 / p50=260 / max=387`，关键区间时长 **`1.9–6.2 s`**（中位 **`3.1 s` / `93` 帧**）；三端 SHA-256 `6d19baee...`。
+- **Step 4b `z_rl` 提取与关键修复（commits `4316d47`、`2e64a8c`）**：
+  - 修复 `train_critical_classifier.py` `sample_dataset_frames()` 本地目录加载、消除 `precompute_critical_zrl.py` 3× 重复视频解码，并**修复原版 `precompute_critical_zrl.py` 存储原始角度而 Stage-2 线上输入 `quantile_normalize` (`[-1, 1]`) 的量纲错位**；新增 `--precomputed_path` 复用 Stage-1 `fp16 mmap` 快速通道，在 GPU 1/2 并行抽出 `23,712` 帧（`7,712` 正 / `16,000` 负，`32.5%` 正例，`proprio ∈ [-1.000, 1.013]`）：`critical_zrl_vt_030000.npz`（`86M`，`345.8s`）与 `critical_zrl_vis_030000.npz`（`86M`，`324.5s`）。
+- **Step 4c 三组分类器训练与留出 8 回合（`ep 0–7`）离线模拟在线评测**（`epochs=40, trials=3, tv_weight=0.05`；离线评测 `smooth=5, on=0.60, off=0.40, min_on=3`）：
+
+| 方案 / 权重文件 | Schema / 输入 | 留出帧 `val_acc` | 模拟在线 Acc / F1 | Train IoU (n=72) | **Val IoU (n=8)** | Val ON / OFF lag (帧) | 备注 |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **V3 全视触觉** (`critical_clf_vt_030000.pt`, `2.4M`) | v2: `z_rl_vt + proprio + 54D tac` | `97.83%` | `0.988 / 0.981` | `0.959` | **`0.890`** | `-17.1* / +4.8` | `*ep 7` 在第 57–61 帧抓取受力瞬间出现 5 帧误触发；线上配 `start_delay_steps=90`（`3.0 s`）彻底屏蔽 |
+| **VT-无直接触觉头** (`critical_clf_vt_notac_030000.pt`, `2.1M`) | v1: `z_rl_vt + proprio`（触觉经 Stage-1 融合进 `z_rl`） | `97.83%` | `0.988 / 0.981` | `0.958` | **`0.900`** | **`+2.8 / +4.5`** | **8 条未见回合 0 碎段、Val IoU 最高、OFF 滞后最小** |
+| **V0 纯视觉基线** (`critical_clf_vis_030000.pt`, `2.1M`) | v1: `z_rl_vis + proprio` | `98.09%` | `0.988 / 0.982` | `0.961` | `0.885` | `-4.4 / +5.8` | `ep 2` 出现分裂段 `[(162,166),(171,239)]`，OFF 关断滞后最大（`+5.8` 帧） |
+
+- **Step 4d 机器人机部署验收（`192.168.50.3`）**：
+  - 3 份权重已 `scp` 同步至 `/home/robot/loopkok/RL-Token-Pi05-open/outputs/critical_clf_*_030000.pt`（SHA-256 三端逐字节一致）；
+  - `CriticalPhaseDetector`（`vt` schema v2）本地 CPU 推理实测 **`0.379 ms/call`**；
+  - `train_rlt_stage2_pi05.py --config configs/stage2_pi05_tactile_remote.json --auto_critical --critical_classifier outputs/critical_clf_vt_030000.pt --dry_run` 端到端预检通过。
+  - **关键调参结论**：由于抓取试管瞬间的触觉阶跃可能触发早期 5 帧误报，而 80 条演示最早的关键阶段始于 `frame 130`（`4.33 s`），在 [`configs/stage2_pi05_tactile_remote.json`](../configs/stage2_pi05_tactile_remote.json) 中将 `auto_critical_start_delay_steps` 固化为 **`90`（`3.0 s`）**、`threshold_on/off` 设为 `0.60 / 0.40`，兼顾灵敏切入与零抓取误触发。
+
 ### 5.5 常见异常与调参速查
 
 | 现象 | 可能原因 | 调整建议 |
@@ -908,6 +930,7 @@ python scripts/export_rlt_pretrained.py \
 | **Pi0.5 权重与 LoRA 合并** | `180.163.75.205` `rlt` | JAX→PyTorch 转换、PaliGemma tokenizer 逐 token 核验、30k 双卡 DDP+LoRA 训练与 `030000`/`018000` 独立合并重载 | **通过**（`All keys loaded successfully!`，`030000` merge `Δloss=5.0e-5`，帧 100 `MAE=0.414°`，RTX 3090 `290.6 ms / 8.83 GiB`） |
 | **首轮远程纯视觉 SFT 评测** | `192.168.50.3` ↔ `180.163.75.205` | `030000` `vla_only` 真机插孔评测（16 次尝试 / 150 次远端 chunk RPC） | **13/16（81.25%）**，0 超时 / 0 断连 / 0 护盾误触发（`peakFz 162–202`） |
 | **Stage-1 预计算与双版本训练** | `180.163.75.205` GPU 1+2 | 双卡分片 `fp16 mmap`（28,334 帧）+ 并行 30k 步 `vt_paper_v1` / `paper_v1`（`bs=32, bf16`） | **双双完成（0 NaN）**：`vt` last500 `0.2641`（best `0.2420`）vs `vis` last500 `0.2594`（best `0.2559`） |
+| **Step 4 关键阶段分类器闭环** | `180.163.75.205` + `192.168.50.3` | 80/80 标注审计 + 23,712 帧 `z_rl` 提取（QUANTILES 对齐）+ 3 组分类器训练/8 回合留出评测 + 50.3 CPU 预检 | **全部通过**：Val IoU `0.900` (`vt_notac`) / `0.890` (`vt_full`) vs `0.885` (`vis`)；50.3 CPU **`0.379 ms/call`**，`Stage-2 --auto_critical --dry_run` 通过 |
 
 ### 6.2 后续改动回归测试命令
 
