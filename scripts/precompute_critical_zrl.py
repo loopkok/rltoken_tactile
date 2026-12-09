@@ -173,7 +173,8 @@ def main() -> None:
     t0 = time.time()
     for start in range(0, len(samples), args.batch_size):
         batch_meta = samples[start:start + args.batch_size]
-        processed = [process_frame(dataset[global_idx]) for global_idx, _ in batch_meta]
+        raw_frames = [dataset[global_idx] for global_idx, _ in batch_meta]
+        processed = [process_frame(frame) for frame in raw_frames]
         batch = {
             k: torch.utils.data.default_collate([item[k] for item in processed])
             if isinstance(processed[0][k], torch.Tensor) else [item[k] for item in processed]
@@ -203,8 +204,8 @@ def main() -> None:
         tac_tensor = None
         if has_tactile:
             tac_rows = np.stack([
-                np.asarray(dataset[global_idx]["observation.tactile"], dtype=np.float32).reshape(-1)
-                for global_idx, _ in batch_meta
+                np.asarray(frame["observation.tactile"], dtype=np.float32).reshape(-1)
+                for frame in raw_frames
             ], axis=0)
             if tactile_out is None:
                 tactile_out = np.zeros((len(samples), tac_rows.shape[1]), dtype=np.float16)
@@ -223,8 +224,8 @@ def main() -> None:
         z_rl_out[start:end] = z_rl.detach().cpu().numpy().astype(np.float16)
         if tactile_out is not None:
             tactile_out[start:end] = tac_rows.astype(np.float16)
-        for offset, (global_idx, label) in enumerate(batch_meta):
-            proprio_out[start + offset] = dataset[global_idx]["observation.state"].numpy().astype(np.float32)
+        for offset, ((global_idx, label), frame) in enumerate(zip(batch_meta, raw_frames)):
+            proprio_out[start + offset] = frame["observation.state"].numpy().astype(np.float32)
             labels_out[start + offset] = label
             episode_out[start + offset] = episode_ids[global_idx]
             frame_out[start + offset] = frame_ids[global_idx]

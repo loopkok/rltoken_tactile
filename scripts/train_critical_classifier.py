@@ -105,7 +105,11 @@ def sample_dataset_frames(
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
     rng = random.Random(seed)
-    ds = LeRobotDataset(repo_id=dataset_path)
+    ds_root = Path(dataset_path).expanduser()
+    if ds_root.is_dir():
+        ds = LeRobotDataset(ds_root.name, root=ds_root, video_backend="pyav")
+    else:
+        ds = LeRobotDataset(repo_id=dataset_path)
     episode_ids = np.asarray(ds.hf_dataset["episode_index"], dtype=np.int64)
     frame_ids = np.asarray(ds.hf_dataset["frame_index"], dtype=np.int64)
     if len(episode_ids) != ds.num_frames:
