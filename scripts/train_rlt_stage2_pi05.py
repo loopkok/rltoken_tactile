@@ -1747,6 +1747,11 @@ def parse_args():
                              "leader yields to a human more easily (easier HIL takeover).")
     parser.add_argument("--buffer_capacity", type=int, default=100_000)
     parser.add_argument("--save_every", type=int, default=20)
+    parser.add_argument("--replay_stride", type=int, default=0,
+                        help="Overlapping critical-phase replay backfill stride in control steps: "
+                             "0 = config default (action_stride=2); 1 = disable overlapping backfill "
+                             "(keep non-overlapping 10-step block transitions only, eliminates ~30-45s "
+                             "post-episode wait in remote mode); >=2 = overlap every N steps (e.g. 5).")
     parser.add_argument("--metrics_log", type=str, default=None,
                         help="Path to a tail-friendly RL metrics log (default: <output_dir>/rl_metrics.log). "
                              "Writes one tab-separated rolling-average line per window of updates, plus "
@@ -1910,7 +1915,13 @@ def main():
                 args.actor_hidden_dim, args.actor_num_layers, args.critic_hidden_dim, args.critic_num_layers)
     logger.info("  actor_residual_scale = %s | delta_weight = %s | intervention_reward_bonus = %s | seed = %s",
                 args.actor_residual_scale, args.delta_weight, args.intervention_reward_bonus, args.seed)
-    logger.info("  save_every = %s | replay_stride = 2 | n_action_steps_rl = 10", args.save_every)
+    if args.replay_stride < 0:
+        raise ValueError(f"--replay_stride must be >= 0, got {args.replay_stride}")
+    logger.info(
+        "  save_every = %s | replay_stride = %s | n_action_steps_rl = 10",
+        args.save_every,
+        "default(2)" if args.replay_stride == 0 else ("disabled(1)" if args.replay_stride == 1 else args.replay_stride),
+    )
     logger.info("Safety / HIL:")
     logger.info("  dry_run         = %s | max_relative_target = %s",
                 args.dry_run, args.max_relative_target if args.max_relative_target else "disabled")
@@ -3434,7 +3445,7 @@ def main():
             step_records: list[StepRecord] = []
             stride_snapshots: dict[int, DeferredBoundarySnapshot] = {}
             terminal_snapshot: DeferredBoundarySnapshot | None = None
-            replay_stride = rlt_config.action_stride
+            replay_stride = rlt_config.action_stride if args.replay_stride == 0 else args.replay_stride
             # Stride-2 boundaries are materialized incrementally on a background
             # thread during the episode (filling the π0.5 inference pauses), so the
             # post-reward "y/n" wait is short instead of hundreds of embeddings.
@@ -3945,7 +3956,7 @@ def main():
                         if CRITICAL_PHASE_ACTIVE:
                             if critical_step_counter is None:
                                 critical_step_counter = 0
-                            if critical_step_counter % replay_stride == 0:
+                            if replay_stride > 1 and critical_step_counter % replay_stride == 0:
                                 if critical_step_counter not in stride_snapshots:
                                     stride_snapshot = capture_boundary_snapshot(
                                         "stride boundary", episode_step_counter,
@@ -4295,7 +4306,7 @@ def main():
                     if CRITICAL_PHASE_ACTIVE:
                         if critical_step_counter is None:
                             critical_step_counter = 0
-                        if critical_step_counter % replay_stride == 0:
+                        if replay_stride > 1 and critical_step_counter % replay_stride == 0:
                             if critical_step_counter not in stride_snapshots:
                                 stride_snapshot = capture_boundary_snapshot(
                                     "stride boundary", episode_step_counter,
@@ -4537,7 +4548,7 @@ def main():
             # ── Inference-only: no replay recording, no reward scoring, no checkpoint ──
             if args.inference_only:
                 # Drain the background stride worker so nothing leaks into the next episode
-                if step_records and replay_stride > 1:
+                if stride_mt_thread is not None or (step_records and replay_stride > 1):
                     flush_stride_materialization()
                 if (
                     args.inference_score
@@ -4575,7 +4586,7 @@ def main():
 
             # Drain the stride background worker first so the terminal boundary
             # below is a cache hit (it was materialized during the y/n prompt).
-            if step_records and replay_stride > 1:
+            if stride_mt_thread is not None or (step_records and replay_stride > 1):
                 flush_stride_materialization()
 
             # Build the deferred terminal transition for the last autonomous
