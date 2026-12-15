@@ -1967,7 +1967,7 @@ def main():
         args.reset_between_episodes, args.reset_steps, args.reset_dt,
         args.reset_tolerance_deg, args.reset_max_passes,
     )
-    logger.info("Press 'e' for EMERGENCY STOP, 'q' for graceful quit, 'f' to finish the episode early. Move the leader to request HIL.")
+    logger.info("Press 'e' for EMERGENCY STOP, 'q' for graceful quit, 'f' to finish the episode early, 'h' to toggle HIL ('s' to exit HIL), 'a' to toggle RL Actor.")
 
     # ── Load frozen π0.5 + Stage-1 encoder (local OR remote GPU server) ───
     from lerobot.policies.pi05_rlt.configuration_pi05_rlt import PI05RLTConfig
@@ -2571,22 +2571,35 @@ def main():
                     time.sleep(0.05)
             return None
 
-        # Capture the leader/master pose once before background polling begins.
-        startup_leader_reset_target: torch.Tensor | None = None
+        # Capture the follower's own initial pose as the between-episode reset
+        # target (rather than the unpowered leader, which often rests against a
+        # joint limit that the follower cannot reach, causing reset failures and
+        # skipping inter-episode tactile taring). Fall back to the leader pose
+        # only if reading the follower fails.
+        startup_reset_target: torch.Tensor | None = None
         try:
-            startup_leader_reset_target = leader_action_to_tensor(leader.get_action())
-            logger.info(
-                "Captured startup leader/master reset target: %s",
-                startup_leader_reset_target.tolist(),
-            )
+            startup_obs = read_follower_observation("startup reset target capture")
+            if startup_obs is not None:
+                startup_reset_target = obs_to_state_tensor(startup_obs)
+                logger.info(
+                    "Captured startup follower reset target: %s",
+                    startup_reset_target.tolist(),
+                )
         except (ConnectionError, OSError, ValueError, KeyError) as exc:
-            logger.warning("Could not capture startup leader/master reset target; automatic reset disabled: %s", exc)
+            logger.warning("Could not capture startup follower reset target: %s", exc)
+        if startup_reset_target is None:
+            try:
+                startup_reset_target = leader_action_to_tensor(leader.get_action())
+                logger.info(
+                    "Captured fallback startup leader reset target: %s",
+                    startup_reset_target.tolist(),
+                )
+            except (ConnectionError, OSError, ValueError, KeyError) as exc:
+                logger.warning("Could not capture startup reset target; automatic reset disabled: %s", exc)
 
         teleop.start()
         logger.info(
-            "TeleopManager started: movement > %.2f° for %s samples requests HIL; "
-            "%s still samples resume policy.",
-            args.intervention_threshold, args.intervention_trigger_frames, args.intervention_release_frames,
+            "TeleopManager started (100 Hz leader polling; press 'h' to enter/exit HIL, 's' to force-resume policy)."
         )
 
         def reset_follower_to_initial_pose() -> bool:
@@ -2594,14 +2607,14 @@ def main():
             if not args.reset_between_episodes:
                 logger.info("Reset skipped: --reset_between_episodes is disabled.")
                 return False
-            if startup_leader_reset_target is None:
-                logger.warning("Reset skipped: startup leader/master reset target was unavailable.")
+            if startup_reset_target is None:
+                logger.warning("Reset skipped: startup reset target was unavailable.")
                 return False
             if robot_faulted or observation_faulted or EMERGENCY_STOP:
                 logger.warning("Reset skipped: robot/observation fault or emergency stop is active.")
                 return False
 
-            target = startup_leader_reset_target
+            target = startup_reset_target
             for reset_pass in range(1, args.reset_max_passes + 1):
                 current_obs = read_follower_observation(f"follower reset pass {reset_pass}")
                 if current_obs is None:
@@ -2821,8 +2834,8 @@ def main():
             f"(VLA remains in control until then)."
         )
         logger.info(
-            "Automatic HIL: move any leader joint to align it to the follower and enter direct-follow; "
-            "keep the leader still to resume policy.\n"
+            "Manual HIL: press 'h' to enter direct-follow (leader switches to soft-torque hold); "
+            "press 'h' or 's' to hand control back to policy.\n"
         )
         logger.info("Press 'c' when the critical phase begins; only then is RLT replay recorded.")
         logger.info("Press 'a' during episode to toggle Actor mode ON/OFF (starts OFF).")
@@ -3803,6 +3816,16 @@ def main():
                             continue
                         leader_pose = leader_action_to_tensor(leader_now.action)
                         hil_offset = snapshot.state.detach().cpu() - leader_pose.detach().cpu()
+                        # Preserve gripper clamping preload on HIL entry: while grasping a
+                        # rigid object (e.g. test tube + Paxini tactile pads), the follower's
+                        # measured gripper angle sits wider than its commanded Goal_Position.
+                        # Anchoring gripper offset to last_valid_target keeps full clamping
+                        # torque on 'h' entry and avoids an open bias that drops the object.
+                        if last_valid_target is not None and "gripper.pos" in last_valid_target:
+                            gripper_idx = JOINT_NAMES.index("gripper")
+                            cmd_gripper = float(last_valid_target["gripper.pos"])
+                            if math.isfinite(cmd_gripper):
+                                hil_offset[gripper_idx] = cmd_gripper - float(leader_pose[gripper_idx])
                         takeover.last_leader_sequence = leader_now.sequence - 1
                         # Entering HIL: the mirror thread switches to hold mode
                         # (goal = present, soft torque) so the leader neither drops
