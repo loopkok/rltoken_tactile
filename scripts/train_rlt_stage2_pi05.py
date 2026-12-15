@@ -4189,10 +4189,12 @@ def main():
                         # so reuse the cached z_rl with ZERO remote RPC pause.
                         z_rl = action_cache.z_rl
                     else:
-                        cached_leftover = action_cache.remaining_raw_actions()
+                        # Pass the full cached 50-step chunk (not the sliced suffix) so
+                        # extract_embeddings(image_only=True) matches chunk_size=50 on both
+                        # local and remote servers while skipping 10-step diffusion.
                         _, z_rl = run_pi05_inference(
                             obs, state_tensor,
-                            raw_actions_for_embedding=cached_leftover,
+                            raw_actions_for_embedding=action_cache.raw_actions,
                         )
                     check_tactile_health(f"ep {episode} step {episode_step_counter}", announce_every_time=False)
                 except RemotePI05Error as exc:

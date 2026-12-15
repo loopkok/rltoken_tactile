@@ -144,7 +144,7 @@ def extract_embeddings(
     make_att_2d_masks, prepare_attention_masks_4d, _, _ = resolve_pi05_utils()
 
     if noise is None:
-        noise = vla.sample_noise((actions.shape[0], chunk_size, max_action_dim), actions.device)
+        noise = vla.sample_noise((actions.shape[0], actions.shape[1], max_action_dim), actions.device)
     if time is None:
         time = vla.sample_time(actions.shape[0], actions.device)
 
