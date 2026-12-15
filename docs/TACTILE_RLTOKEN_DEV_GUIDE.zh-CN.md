@@ -56,6 +56,7 @@
     - [5.4.3 关键阶段标注与三组分类器消融实录（Step 4a–4d）](#543-关键阶段标注与三组分类器消融实录step-4a4d)
     - [5.4.4 后续三阶段真机实验路线图、目录命名规范与实测记录表](#544-后续三阶段真机实验路线图目录命名规范与实测记录表)
     - [5.4.5 阶段一首轮真机在线 RL 实录：`stage2_v3_vt_fixed`（Run 1，50 回合）与根因复盘](#545-阶段一首轮真机在线-rl-实录stage2_v3_vt_fixedrun-150-回合与根因复盘)
+    - [5.4.6 阶段一第二轮实录：`stage2_v3_vt_fixed_r2`（Run 2，50 回合洁净双指视触预训）](#546-阶段一第二轮实录stage2_v3_vt_fixed_r2run-250-回合洁净双指视触预训)
   - [5.5 常见异常与调参速查](#55-常见异常与调参速查)
 - [6. 当前验证状态、已知边界与面试提炼](#6-当前验证状态已知边界与面试提炼)
   - [6.1 三端已完成验证（基线 `d57bc8b`）](#61-三端已完成验证基线-d57bc8b)
@@ -931,7 +932,8 @@ python scripts/export_rlt_pretrained.py \
 | **V0: 纯视觉 π0.5 SFT (`030000`)** | N/A（无在线 RL） | `81.25%` (13/16，待补满 20) | — | `185.2 / 202.0` | — | `0` | `outputs/eval_sft_030000_r1` |
 | **V1: 纯视觉 Stage-1 + Stage-2 RL** | 待填 | 待填 | 待填 | 待填 | 待填 | 待填 | `outputs/stage2_v1_vis_fixed` |
 | **V3: 视触 Stage-1 + Stage-2 RL（Run 1 基线排障）** | 50 试 / 46 录（4 丢弃），`4,234` updates；前 20 回合 HIL 15（14 胜 1 败）+ VLA 5（0 胜）；后 26 回合自主 RL 16（**4 胜 12 败 = 25.0%**，Ep 26/30/34/48）+ HIL 10（9 胜 1 败） | 待修复重训后测（见 `5.4.5`） | — | 左指正常、**右指自 Ep 4 冻死全零（43 回合）** | 虚假偏载 `p50=131.0` | `0` | `outputs/stage2_v3_vt_fixed`（Run 1 排障归档） |
-| **V3: 视触 Stage-1 + Stage-2 RL（Run 2 修复版）** | 待填 | 待填 | 待填 | 待填 | 待填 | 待填 | `outputs/stage2_v3_vt_fixed_r2` |
+| **V3: 视触 Stage-1 + Stage-2 RL（Run 2 洁净预训）** | 50 试 / 42 录（8 丢弃），`3,248` updates、`Buffer=656`；因全程未按 `a` 解锁 Actor（`rl=0`），实为平滑 VLA+HIL 洁净预训（自主 VLA `18/28=64.3%`，末 8 自主 `7/8=87.5%`） | 待续跑 `--resume_from` 开 `a` 实测（Actor 离线步间跳变 `p95=1.30°`） | — | 双指 100% 正常（`L=158 / R=152.5`） | `p50=11.0 / p90=61.0`（`beta=9.56`） | `0` | `outputs/stage2_v3_vt_fixed_r2`（可直接 `--resume_from` 续跑在线闭环） |
+| **V3: 视触 Stage-1 + Stage-2 RL（Run 2b 在线闭环）** | 待填（从 `r2/final_checkpoint.pt` 续跑 Ep 51–80 并按 `a`） | 待填 | 待填 | 待填 | 待填 | 待填 | `outputs/stage2_v3_vt_fixed_r2_online` |
 
 **4. 阶段二实测记录表：三大压力工况零样本抗扰 & 在线适应（各 10–20 次）**
 
@@ -975,6 +977,24 @@ python scripts/export_rlt_pretrained.py \
   3. 开启 **`--actor_execute_mean`**（关闭每步独立白噪声，改用极小探索或纯确定性平滑执行）+ 开启 **`--actor_max_relative_target`**（如 `pan:4, lift:5, elbow:5, w_flex:5, w_roll:3, grip:3`，彻底杜绝甩管抽搐）；
   4. 收紧残差/锚定：启用小幅 **`--actor_residual_scale 0.15`（或 `--delta_weight 1.0`）** + 提高 **`--contact_bc_min 6.0`** + 设 **`--online_q_weight 0.3~0.5`**，让 RL 只在 π0.5 附近做 `±2°~5°` 精细柔顺修偏；
   5. HIL 期间若尚未触发关键阶段，按 `h` 接管时可选自动打开或手动先按 `c` 激活，避免成功示范 `0` 入库。
+
+#### 5.4.6 阶段一第二轮实录：`stage2_v3_vt_fixed_r2`（Run 2，50 回合洁净双指视触预训）
+
+- **实验时间与版本**：`2026-12-15 23:08–23:32`（仅 **`24 min`**，较 Run 1 提速近 2×），commit `19395bf`，启用 `replan_every_window=false`、`actor_execute_mean=true`、`actor_noise_std=0.01`、`actor_max_relative_target`、`delta_weight=0.02`、`contact_bc_min=5.5`、`online_q_weight=0.5`、`replay_stride=1`、`remote_jpeg_quality=85` 及单指停流保护。
+- **硬件与链路稳定性（100% 零故障）**：
+  - 腕部相机独立直连主机 USB 口后，全程 **`0` 相机掉线、`0` 传感器停流、`0` 复位失败、`0` 远程超时**；
+  - `1,496` 次 RPC，`p50_rtt = 161.5 ms`（`skip_diff=True` 快速通道全面生效，较 Run 1 的 `478.0 ms` **提速 3×**）、`p95_rtt = 512.4 ms`。
+- **关键发现：全程未按 `a` 解锁 Actor（`rl_steps = 0`），但意外收获了高质量洁净视触权重**：
+  - 有效记录 `42` 回合（丢弃 `8` 回合：`Ep 5/6/12/30/35/39/41/42`），因开跑后未按 `a` 解锁 `ACTOR_ENABLED`，实际机械臂 50 回合全程由平滑 π0.5 VLA + 14 次 HIL 驱动（纯自主 VLA 总计 `18/28 = 64.3%`，其中 **`Ep 40–50` 自主 `7/8 = 87.5%`**）；
+  - 与此同时，异步 learner 在 **`656` 条双指完全健康的视触样本**（`L peak_fz p95=158.0`、`R peak_fz p95=152.5`、偏载 `p50=11.0 / p90=61.0`、`>42` 占 `11.9%`、自适应 `beta` 均值 `9.56`）上完成了 **`3,248` 次**高质量梯度更新！
+- **Run 1 vs Run 2 `final_checkpoint.pt` 离线审计对比（证明调参全面生效）**：
+  - **BC MSE**：从 Run 1 的 `0.00713` 稳降一半至 **`0.00368`**；
+  - **平滑项 `delta`**：从 Run 1 的峰值 `8.10`（末期 `5.24`）暴降 **28×** 至 **`0.189`**；
+  - **Critic & Actor Q**：`q1_rew = +0.914`、`q1_mean = +0.206`、`actorQ = +0.218`（单调稳升、几乎无过估计）；
+  - **Actor 确定性轨迹质量**：对 VLA 参考偏离 `|mu - ref| = 0.96° (mean) / 3.01° (p95)`（精准落入 `±1°–4°` 精细修偏窗口），相邻帧步间跳变 **`mean = 0.45° / p95 = 1.30°`**（比 VLA 自身 `1.42°` 还平滑，较 Run 1 改善 **8.5×**！）。
+- **结论与下一步**：
+  - Run 2 观察到的“夹歪碰掉管 / 孔前松爪”是纯 π0.5 VLA 自身残留误差（且 `replan_every_window=false` 开环 50 步块在孔口受阻拖延时容易提前走到块尾松爪段）；
+  - `outputs/stage2_v3_vt_fixed_r2/final_checkpoint.pt` 无需作废，可直接 **`--resume_from` 续跑第 51–80 回合并务必按 `a` 解锁 RL**（或先用 `infer_rlt_stage2_pi05.py --resume_from ...` 实测该视触 Actor 的首轮真机表现）。
 
 ### 5.5 常见异常与调参速查
 
