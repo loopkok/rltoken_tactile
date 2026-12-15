@@ -3502,17 +3502,24 @@ def main():
                 )
 
             def materialize_snapshot(snapshot: DeferredBoundarySnapshot) -> BoundaryContext:
-                # Serve stride boundaries already materialized by the background worker.
+                # Serve and cache materialized boundaries across incremental HIL/stride batches
+                # so shared boundary snapshots (end of chunk N == start of chunk N+1) are sent
+                # to the GPU at most once.
                 key = id(snapshot)
-                if key in stride_materialized:
-                    return stride_materialized[key]
-                return infer_boundary(
+                with stride_mt_lock:
+                    cached = stride_materialized.get(key)
+                if cached is not None:
+                    return cached
+                ctx = infer_boundary(
                     snapshot.observation,
                     snapshot.state,
                     snapshot.step_id,
                     raw_actions=snapshot.raw_actions,
                     raw_action_index=snapshot.raw_action_index,
                 )
+                with stride_mt_lock:
+                    stride_materialized[key] = ctx
+                return ctx
 
             def start_stride_materialization() -> None:
                 """Materialize pending stride-2 boundaries on a background thread.
@@ -4005,6 +4012,10 @@ def main():
                             sources=[int(TransitionSource.HUMAN)] * len(human_actions),
                             intervention_flags=[True] * len(human_actions),
                         ))
+                        # Pump HIL materialization in the background while the operator
+                        # continues teleoperating so pressing 'f' does not stall on the
+                        # whole backlog of HIL chunks at once.
+                        flush_deferred_hil_windows(wait=False)
                     human_boundary = end_snapshot
                     source_counts[TransitionSource.HUMAN] += len(human_actions)
                     continue
