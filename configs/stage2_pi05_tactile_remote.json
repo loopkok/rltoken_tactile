@@ -17,7 +17,7 @@
   // ── 1. Remote GPU π0.5 + Stage-1 server (via SSH -L tunnel) ────────
   "remote_pi05_url": "tcp://127.0.0.1:18090",
   "remote_timeout_s": 5.0,
-  "remote_jpeg_quality": 95,
+  "remote_jpeg_quality": 85,
   "remote_max_consecutive_errors": 3,
 
   // Local checkpoint paths are optional in remote mode; provenance comes from server hello.
@@ -55,7 +55,7 @@
 
   // Contact-adaptive BC beta(tau) (HIL steps always retain full beta_max)
   "contact_adaptive_bc": true,
-  "contact_bc_min": 3.0,
+  "contact_bc_min": 5.5,
   "contact_imbalance_baseline": 42.0,
   "contact_imbalance_scale": 25.0,
   "contact_bc_gamma": 1.0,
@@ -70,27 +70,41 @@
   "rtc_execution_horizon": 10,
   "actor_residual_scale": 0.0,
 
-  // ── 5. Control & episode pacing ────────────────────────────────────
+  // ── 5. Control & episode pacing (Run 2 tuned for smooth real-robot RL) ──
   "policy_fixed_std": 0.05,
+  "actor_execute_mean": true,
+  "actor_noise_std": 0.01,
+  "actor_max_relative_target": {
+    "shoulder_pan": 4.0,
+    "shoulder_lift": 5.0,
+    "elbow_flex": 5.0,
+    "wrist_flex": 5.0,
+    "wrist_roll": 3.0,
+    "gripper": 3.0
+  },
   "control_fps": 30.0,
-  "steps_per_episode": 1000,
+  "steps_per_episode": 500,
   "max_episodes": 1000,
   "warmup_episodes": 20,
   "actor_start_updates": 1000,
-  "replan_every_window": true,
+  "replan_every_window": false,
   "actor_execution_steps": 10,
   "reset_between_episodes": true,
+  "reset_steps": 45,
+  "reset_dt": 0.04,
+  "reset_tolerance_deg": 8.0,
   "manual_positioning": false,
 
   // ── 6. RL algorithm (batch_size=128 tuned for local 8-core CPU) ────
   "reference_dropout": 0.5,
-  "delta_weight": 0.0,
+  "delta_weight": 0.02,
   "utd_ratio": 5,
   "critic_per_actor": 2,
-  "online_q_weight": 1.0,
+  "online_q_weight": 0.5,
   "learner_warmup_updates": 0,
   "batch_size": 128,
   "buffer_capacity": 100000,
+  "replay_stride": 1,
 
   // ── 7. Network architecture ────────────────────────────────────────
   "actor_hidden_dim": 256,

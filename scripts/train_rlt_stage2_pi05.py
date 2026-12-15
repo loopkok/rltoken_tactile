@@ -2938,6 +2938,40 @@ def main():
         # continuously samples replay and updates actor/critic in the background.
         training_lock = threading.Lock()
         training_stop = threading.Event()
+        tactile_health: dict[str, object] = {"degraded": False, "stalled_sides": ()}
+
+        def check_tactile_health(context: str, *, announce_every_time: bool = False) -> bool:
+            """Detect single- or dual-finger Paxini stall so fake imbalance never relaxes BC."""
+            if not use_tactile or getattr(follower, "tactile", None) is None:
+                return True
+            tac = follower.tactile
+            stale_limit_s = max(1.0, float(getattr(tac.config, "max_age_s", 0.25)) * 4.0)
+            stalled: list[str] = []
+            for side_name, sensor in (("left", tac.left), ("right", tac.right)):
+                sample = sensor.latest_sample
+                if sample is None or not sample.is_fresh(stale_limit_s):
+                    stalled.append(side_name)
+            stalled_tuple = tuple(stalled)
+            prev_stalled = tactile_health["stalled_sides"]
+            tactile_health["stalled_sides"] = stalled_tuple
+            tactile_health["degraded"] = bool(stalled_tuple)
+            if stalled_tuple:
+                if announce_every_time or stalled_tuple != prev_stalled:
+                    sides_str = "+".join(stalled_tuple)
+                    logger.error(
+                        "[TACTILE-GUARD] Tactile sensor stalled (%s) at %s; locking adaptive BC to bc_max.",
+                        sides_str, context,
+                    )
+                    print(
+                        f"[TACTILE WARN] {sides_str} 触觉传感器停流 ({context})！"
+                        "已自动锁定 BC=bc_max 防止虚假偏载放水，建议本回合结束后检查 USB/排线。",
+                        flush=True,
+                    )
+                return False
+            if prev_stalled:
+                logger.info("[TACTILE-GUARD] Both tactile sensors recovered at %s.", context)
+                print(f"[TACTILE] 双指触觉传感器已恢复正常 ({context})。", flush=True)
+            return True
 
         def perform_training_update() -> bool:
             """Run one critic update and (every critic_per_actor updates) one actor update."""
@@ -3072,6 +3106,22 @@ def main():
                             imbalance_scale=args.contact_imbalance_scale,
                             gamma=args.contact_bc_gamma,
                         ).unsqueeze(-1)  # (B, 1)
+                        # Single-finger stall protection: if a sensor freezes to 0.0 while
+                        # the other finger carries firm grasp force, |F_L - F_R| spikes
+                        # artificially. Lock BC to bc_max so a dead sensor never loosens
+                        # the Actor off the VLA reference.
+                        if tactile_health["degraded"]:
+                            sample_beta = torch.full_like(sample_beta, bc_weight)
+                        elif batch_tac.shape[-1] == 54:
+                            left_l1 = batch_tac[:, :27].abs().sum(dim=-1)
+                            right_l1 = batch_tac[:, 27:54].abs().sum(dim=-1)
+                            one_side_dead = ((left_l1 == 0.0) & (right_l1 > 60.0)) | ((right_l1 == 0.0) & (left_l1 > 60.0))
+                            if one_side_dead.any():
+                                sample_beta = torch.where(
+                                    one_side_dead.unsqueeze(-1),
+                                    torch.full_like(sample_beta, bc_weight),
+                                    sample_beta,
+                                )
                         # Keep full bc_weight on human intervention steps so corrections stay strong.
                         step_beta = torch.where(human_mask, torch.full_like(bc_error, bc_weight), sample_beta.expand_as(bc_error))
                         weighted_bc_loss = (bc_error * step_beta * valid_mask_f).sum() / valid_mask_f.sum().clamp_min(1.0)
@@ -3359,6 +3409,7 @@ def main():
             logger.info(f"{'='*60}")
             # Clean console: only the episode counter + key echoes + prompts.
             print(f"\nEpisode {episode}/{args.max_episodes}", flush=True)
+            check_tactile_health(f"ep {episode} start", announce_every_time=True)
 
             # Print rolling RL metrics (Q estimates etc.) once per episode, from
             # the updates accumulated since the previous episode.
@@ -3413,6 +3464,8 @@ def main():
             _last_z_rl = None  # cached z_rl from the previous chunk (early auto-detection)
             _auto_fired_once = False  # single critical segment per episode: auto ON happened
             _critical_sustained_steps = 0  # consecutive critical steps (actor takeover guard)
+            _last_console_source: str | None = None
+            _rl_console_blocks = 0
             episode_transitions = []
             intervention_steps = 0
             source_counts = {s: 0 for s in TransitionSource}
@@ -3859,6 +3912,12 @@ def main():
                             "deferred boundaries materialize off the direct-follow thread.",
                             hil_offset.tolist(),
                         )
+                        _last_console_source = "HIL"
+                        if not CRITICAL_PHASE_ACTIVE:
+                            print(
+                                "[HIL] 提示: 当前尚未进入关键阶段，本段接管暂不录入Buffer（如需录入请按 'c'）",
+                                flush=True,
+                            )
 
                 force_resume = HIL_FORCE_RESUME or HIL_TOGGLE_REQUESTED
                 if force_resume:
@@ -4075,6 +4134,11 @@ def main():
                                 "STARTED" if desired else "STOPPED",
                                 critical_detector.last_probability,
                             )
+                            print(
+                                f"[CRITICAL] {'进入关键阶段' if desired else '退出关键阶段'} "
+                                f"(P={critical_detector.last_probability:.3f}, step {episode_step_counter})",
+                                flush=True,
+                            )
                     # --replan_every_window (default ON): force a fresh 50-step
                     # plan at EVERY 10-step window for BOTH the frozen VLA and
                     # the RL actor, so the reference chunk is always sampled
@@ -4114,12 +4178,23 @@ def main():
                             obs, state_tensor, prev_chunk_left_over=None, inference_delay=0,
                         )
                         action_cache.refresh(raw_actions.detach(), z_rl.detach(), rlt_config.action_dim)
+                    elif (
+                        not CRITICAL_PHASE_ACTIVE
+                        and not _auto_detection_armed
+                        and critical_recorder is None
+                        and action_cache.z_rl is not None
+                    ):
+                        # Pre-critical approach inside a cached 50-step VLA chunk:
+                        # auto_critical is still in start_delay and replay is inactive,
+                        # so reuse the cached z_rl with ZERO remote RPC pause.
+                        z_rl = action_cache.z_rl
                     else:
                         cached_leftover = action_cache.remaining_raw_actions()
                         _, z_rl = run_pi05_inference(
                             obs, state_tensor,
                             raw_actions_for_embedding=cached_leftover,
                         )
+                    check_tactile_health(f"ep {episode} step {episode_step_counter}", announce_every_time=False)
                 except RemotePI05Error as exc:
                     _remote_consec_errors[0] += 1
                     logger.warning(
@@ -4175,6 +4250,11 @@ def main():
                             "[KEY] Auto critical phase %s (P(critical)=%.3f)",
                             "STARTED" if desired else "STOPPED",
                             critical_detector.last_probability,
+                        )
+                        print(
+                            f"[CRITICAL] {'进入关键阶段' if desired else '退出关键阶段'} "
+                            f"(P={critical_detector.last_probability:.3f}, step {episode_step_counter})",
+                            flush=True,
                         )
                 if CRITICAL_PHASE_ACTIVE != _last_critical_seen:
                     direction = "on" if CRITICAL_PHASE_ACTIVE else "off"
@@ -4299,6 +4379,27 @@ def main():
                     if actor.is_residual:
                         residual = (requested_actions - ref_actions).abs().mean().item()
                         logger.debug("Actor residual correction: %.4f (scale=%.3f)", residual, actor._residual_scale)
+
+                if action_source == "ACTOR":
+                    _rl_console_blocks += 1
+                    if _last_console_source != "ACTOR":
+                        print(
+                            f"[RL] >>> 正在RL介入控制 (ep {episode}, step {episode_step_counter}, upd {total_updates})",
+                            flush=True,
+                        )
+                    elif _rl_console_blocks % 3 == 0:
+                        print(
+                            f"[RL] 正在RL控制中... (step {episode_step_counter}, peakFz={episode_peak_fz:.0f})",
+                            flush=True,
+                        )
+                    _last_console_source = "ACTOR"
+                else:
+                    if _last_console_source == "ACTOR":
+                        print(
+                            f"[RL] <<< 退出RL，交回VLA (ep {episode}, step {episode_step_counter})",
+                            flush=True,
+                        )
+                    _last_console_source = "VLA"
 
                 window = ExecutionWindow(boundary)
                 takeover_during_chunk = False
@@ -4676,7 +4777,11 @@ def main():
             if not EMERGENCY_STOP and not robot_faulted and not args.manual_positioning:
                 reset_ok = reset_follower_to_initial_pose()
                 if reset_ok and use_tactile and args.tactile_tare_between_episodes and follower.tactile is not None:
-                    follower.tare_tactile()
+                    tare_ok = follower.tare_tactile()
+                    if not tare_ok:
+                        check_tactile_health(f"ep {episode} post-tare", announce_every_time=True)
+                    else:
+                        check_tactile_health(f"ep {episode} post-tare", announce_every_time=False)
             # Training is performed asynchronously by training_worker().
             if not args.vla_only and episode > args.warmup_episodes and episode_transitions:
                 logger.info(
@@ -4703,6 +4808,12 @@ def main():
                 f"Actor clamp: {actor_clamp_steps} step(s), max Δ{actor_clamp_max_delta:.1f}° | "
                 f"Tactile: peakFz={episode_peak_fz:.1f} shield={tactile_shield_steps} | "
                 f"Updates: {total_updates}"
+            )
+            print(
+                f"[EP {episode}] reward={reward:.0f} | rl_steps={source_counts[TransitionSource.RL]} | "
+                f"hil_steps={intervention_steps} | buf={len(buffer)} | upd={total_updates} | "
+                f"clamp={actor_clamp_steps} | peakFz={episode_peak_fz:.0f}",
+                flush=True,
             )
             # Episode summary line in the metrics log ('#'-prefixed, tail-friendly).
             append_metrics_line(
