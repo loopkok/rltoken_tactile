@@ -139,6 +139,126 @@ class CriticalPhaseClassifierTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 detector.update(np.zeros(8, dtype=np.float32), np.zeros(2, dtype=np.float32))
 
+    def _make_separable_checkpoint(self, directory: str) -> Path:
+        """Build a deterministic linear-like CriticalPhaseClassifier where z[0] > 0 => P~1, z[0] < 0 => P~0."""
+        model = CriticalPhaseClassifier(z_dim=4, proprio_dim=2, hidden_dim=8, num_layers=2)
+        with torch.no_grad():
+            for p in model.parameters():
+                p.zero_()
+            # First layer: hidden[0] = ReLU(10 * z[0]), hidden[1] = ReLU(-10 * z[0])
+            model.net[0].weight[0, 0] = 10.0
+            model.net[0].weight[1, 0] = -10.0
+            # Output layer: class 1 logit = +hidden[0] - hidden[1], class 0 logit = 0
+            model.net[2].weight[1, 0] = 1.0
+            model.net[2].weight[1, 1] = -1.0
+        checkpoint_path = Path(directory) / "det_cls.pt"
+        torch.save({
+            "classifier_state_dict": model.state_dict(),
+            "proprio_mean": np.zeros(2, dtype=np.float32),
+            "proprio_std": np.ones(2, dtype=np.float32),
+            "z_dim": 4,
+            "proprio_dim": 2,
+            "hidden_dim": 8,
+            "num_layers": 2,
+        }, checkpoint_path)
+        return checkpoint_path
+
+    def test_detector_ignores_single_frame_off_dip_and_confirms_consecutive_off(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ckpt = self._make_separable_checkpoint(directory)
+            det = CriticalPhaseDetector(
+                str(ckpt), "cpu",
+                threshold_on=0.6, threshold_off=0.4, smooth_steps=5,
+                min_on_chunks=2, off_confirm_chunks=2,
+            )
+            z_hi = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+            z_lo = np.array([-1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+            p0 = np.zeros(2, dtype=np.float32)
+
+            # Enter ON and stay ON past min_on_chunks
+            self.assertIs(det.update(z_hi, p0), True)   # u=1, on_since=1
+            self.assertIs(det.update(z_hi, p0), True)   # u=2
+            self.assertIs(det.update(z_hi, p0), True)   # u=3
+            # Single-frame OOD dip (P~0) must NOT trigger OFF!
+            self.assertIsNone(det.update(z_lo, p0))     # u=4, consec_off=1 < 2
+            self.assertFalse(det.last_off_blocked)
+            # Recovery sample resets consecutive_off
+            self.assertIsNone(det.update(z_hi, p0))     # u=5, recent2=0.5
+            self.assertIs(det.update(z_hi, p0), True)   # u=6, recent2=1.0
+            # Two consecutive low samples DO trigger clean OFF
+            self.assertIsNone(det.update(z_lo, p0))     # u=7, consec_off=1
+            self.assertIs(det.update(z_lo, p0), False)  # u=8, consec_off=2 -> OFF!
+
+    def test_detector_min_on_chunks_counts_from_start_without_exit_lag(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ckpt = self._make_separable_checkpoint(directory)
+            det = CriticalPhaseDetector(
+                str(ckpt), "cpu",
+                threshold_on=0.6, threshold_off=0.4, smooth_steps=5,
+                min_on_chunks=6, off_confirm_chunks=2,
+            )
+            z_hi = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+            z_lo = np.array([-1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+            p0 = np.zeros(2, dtype=np.float32)
+
+            # Case 1: early rim-hit dip at u=2..6 must be blocked until u=7 (7 - 1 = 6 >= 6)
+            self.assertIs(det.update(z_hi, p0), True)   # u=1, on_since=1
+            for _ in range(5):                           # u=2..6: blocked by min_on_chunks=6
+                self.assertIsNone(det.update(z_lo, p0))
+            self.assertIs(det.update(z_lo, p0), False)  # u=7: 7 - 1 >= 6 -> exits!
+
+            # Case 2: normal long insertion (10 high chunks) must exit in just 2 low chunks (no 6-chunk lag!)
+            det.reset()
+            for _ in range(10):
+                self.assertIs(det.update(z_hi, p0), True)
+            self.assertIsNone(det.update(z_lo, p0))     # 1st low chunk -> confirm
+            self.assertIs(det.update(z_lo, p0), False)  # 2nd low chunk -> immediate clean exit!
+
+    def test_detector_tactile_block_off_holds_until_released(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ckpt = self._make_separable_checkpoint(directory)
+            det = CriticalPhaseDetector(
+                str(ckpt), "cpu",
+                threshold_on=0.6, threshold_off=0.4, smooth_steps=5,
+                min_on_chunks=3, off_confirm_chunks=2,
+            )
+            z_hi = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+            z_lo = np.array([-1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+            p0 = np.zeros(2, dtype=np.float32)
+
+            for _ in range(4):
+                self.assertIs(det.update(z_hi, p0), True)
+            # 1st low chunk: blocked by off_confirm_chunks=2 (not tactile gate yet)
+            self.assertIsNone(det.update(z_lo, p0, block_off=True))
+            self.assertFalse(det.last_off_blocked)
+            # Subsequent low chunks while gripper holds tube: blocked by tactile physical gate!
+            self.assertIsNone(det.update(z_lo, p0, block_off=True))
+            self.assertTrue(det.last_off_blocked)
+            self.assertIsNone(det.update(z_lo, p0, block_off=True))
+            self.assertTrue(det.last_off_blocked)
+            # Gripper opens (peakFz drops below threshold -> block_off=False): exits immediately!
+            self.assertIs(det.update(z_lo, p0, block_off=False), False)
+            self.assertFalse(det.last_off_blocked)
+
+    def test_detector_reset_clears_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ckpt = self._make_separable_checkpoint(directory)
+            det = CriticalPhaseDetector(
+                str(ckpt), "cpu",
+                threshold_on=0.6, threshold_off=0.4, smooth_steps=5,
+                min_on_chunks=6, off_confirm_chunks=2,
+            )
+            z_hi = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+            p0 = np.zeros(2, dtype=np.float32)
+            self.assertIs(det.update(z_hi, p0), True)
+            self.assertIsNotNone(det._on_since_update)
+            det.reset()
+            self.assertIsNone(det._on_since_update)
+            self.assertEqual(det._update_count, 0)
+            self.assertEqual(det._consecutive_off, 0)
+            self.assertIsNone(det.last_probability)
+            self.assertFalse(det.last_off_blocked)
+
 
 if __name__ == "__main__":
     unittest.main()

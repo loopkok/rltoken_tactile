@@ -103,6 +103,7 @@ class CriticalPhaseDetector:
         threshold_off: float = 0.4,
         smooth_steps: int = 10,
         min_on_chunks: int = 3,
+        off_confirm_chunks: int = 2,
     ) -> None:
         checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=False)
         self.z_dim = int(checkpoint.get("z_dim", 256))
@@ -147,23 +148,36 @@ class CriticalPhaseDetector:
         self.threshold_off = threshold_off
         self.smooth_steps = max(1, smooth_steps)
         self.min_on_chunks = max(0, min_on_chunks)
+        self.off_confirm_chunks = max(1, int(off_confirm_chunks))
         self._probabilities: deque[float] = deque(maxlen=self.smooth_steps)
         self._update_count = 0
-        self._on_since_update: int | None = None  # update count when ON started
+        self._on_since_update: int | None = None  # update count when the current ON segment started
+        self._consecutive_off = 0
+        self._last_off_blocked_by_guard = False
 
     def reset(self) -> None:
         self._probabilities.clear()
+        self._update_count = 0
+        self._on_since_update = None
+        self._consecutive_off = 0
+        self._last_off_blocked_by_guard = False
 
-    def update(self, z_rl, proprio, tactile=None) -> bool | None:
+    def update(self, z_rl, proprio, tactile=None, *, block_off: bool = False) -> bool | None:
         """Return True/False when the smoothed probability crosses a threshold, else None.
 
-        ON uses the moving average (debounced). OFF triggers on either the
-        average OR the single latest sample dropping below ``threshold_off``:
-        when the critical phase ends the probability collapses, and the
-        average would lag by ~smooth_steps chunks, delaying the OFF by seconds.
-        Hysteresis (off < on) prevents flip-flopping: after a fast OFF, the
-        average must climb back above ``threshold_on`` to turn ON again.
+        ON uses the 2-sample fast mean so boundary latency stays low. OFF requires
+        either ``off_confirm_chunks`` consecutive samples ``<= threshold_off`` OR
+        the moving average ``<= threshold_off`` (with at least ``off_confirm_chunks``
+        samples), preventing single-frame OOD probability dips (e.g. tube brushing
+        the rack rim) from prematurely terminating the critical phase.
+
+        Once ON, ``min_on_chunks`` holds the critical phase for at least that many
+        updates counted from the start of the ON segment, and ``block_off=True``
+        (e.g. tactile physical guard while the gripper still holds the object)
+        defers OFF without clearing the ON start timestamp so exit happens
+        immediately once released.
         """
+        self._last_off_blocked_by_guard = False
         z_t = torch.as_tensor(
             np.asarray(z_rl, dtype=np.float32), device=self.device,
         ).reshape(1, -1)
@@ -193,6 +207,10 @@ class CriticalPhaseDetector:
             probability = torch.softmax(logits, dim=-1)[0, 1].item()
         self._probabilities.append(probability)
         self._update_count += 1
+        if probability <= self.threshold_off:
+            self._consecutive_off += 1
+        else:
+            self._consecutive_off = 0
         # Fast ON: the mean of the LAST TWO samples (the full moving average
         # would lag ~smooth_steps chunks at the boundary because stale
         # low-probability samples keep the average below threshold_on).
@@ -201,17 +219,31 @@ class CriticalPhaseDetector:
         else:
             recent2 = probability
         if recent2 >= self.threshold_on:
-            self._on_since_update = self._update_count
+            # Record the START of the ON segment (do not keep resetting it on
+            # every high-probability chunk, or min_on_chunks would add extra
+            # exit lag after a normal long insertion finishes).
+            if self._on_since_update is None:
+                self._on_since_update = self._update_count
             return True
-        # Fast OFF: single latest sample (or the full average) below threshold.
-        if probability <= self.threshold_off or sum(self._probabilities) / len(self._probabilities) <= self.threshold_off:
-            # Debounce: once ON, hold at least ``min_on_chunks`` updates so a
-            # brief probability dip cannot flip OFF -> ON -> OFF repeatedly
-            # (which reads as false "ON" triggers).
+        # Debounced OFF: require off_confirm_chunks consecutive low samples (or
+        # the moving average dropping below threshold_off once enough samples
+        # exist), so a single-frame dip never kills the critical phase.
+        mean_prob = sum(self._probabilities) / len(self._probabilities)
+        off_confirmed = (
+            self._consecutive_off >= self.off_confirm_chunks
+            or (len(self._probabilities) >= self.off_confirm_chunks and mean_prob <= self.threshold_off)
+        )
+        if off_confirmed:
+            # Minimum dwell from ON start: block premature OFF during initial
+            # contact / rim alignment.
             if (
                 self._on_since_update is not None
                 and self._update_count - self._on_since_update < self.min_on_chunks
             ):
+                return None
+            # External physical guard (e.g. dual-finger tactile still grasping).
+            if block_off:
+                self._last_off_blocked_by_guard = True
                 return None
             self._on_since_update = None
             return False
@@ -220,3 +252,7 @@ class CriticalPhaseDetector:
     @property
     def last_probability(self) -> float | None:
         return self._probabilities[-1] if self._probabilities else None
+
+    @property
+    def last_off_blocked(self) -> bool:
+        return self._last_off_blocked_by_guard

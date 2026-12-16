@@ -1137,6 +1137,18 @@ def parse_args():
                         help="Minimum chunks the critical phase stays ON once triggered, before an "
                              "OFF is accepted (debounce against probability dips causing "
                              "false ON/OFF flicker).")
+    parser.add_argument("--auto_critical_off_confirm_chunks", type=int, default=2,
+                        help="Consecutive chunks with P(critical) <= threshold_off (or moving-average "
+                             "below threshold_off with at least this many samples) required to turn "
+                             "the critical phase OFF; prevents single-frame OOD dips from exiting early.")
+    parser.add_argument("--auto_critical_tactile_hold_fz", type=float, default=0.0,
+                        help="Tactile physical OFF gate: when > 0 and both Paxini sensors are fresh, "
+                             "block automatic critical-phase OFF while live peak_fz >= this threshold "
+                             "(gripper still holding the object; e.g. 30.0). 0 disables.")
+    parser.add_argument("--auto_critical_tactile_max_hold_steps", type=int, default=160,
+                        help="Safety ceiling (in control steps) for the tactile OFF gate; once "
+                             "sustained critical steps reach this limit, normal auto-OFF is allowed "
+                             "(0 = unlimited).")
     parser.add_argument("--auto_critical_start_delay_steps", type=int, default=60,
                         help="Do not auto-ON during the first N steps of an episode (the reset/approach "
                              "phase is never the critical phase; avoids frame-0 false positives).")
@@ -1671,6 +1683,12 @@ def main():
         raise ValueError("--auto_critical_smooth_steps must be at least 1.")
     if args.auto_critical_min_on_chunks < 0:
         raise ValueError("--auto_critical_min_on_chunks cannot be negative.")
+    if args.auto_critical_off_confirm_chunks < 1:
+        raise ValueError("--auto_critical_off_confirm_chunks must be at least 1.")
+    if args.auto_critical_tactile_hold_fz < 0 or not math.isfinite(args.auto_critical_tactile_hold_fz):
+        raise ValueError("--auto_critical_tactile_hold_fz must be finite and non-negative.")
+    if args.auto_critical_tactile_max_hold_steps < 0:
+        raise ValueError("--auto_critical_tactile_max_hold_steps cannot be negative.")
     if args.auto_critical_start_delay_steps < 0:
         raise ValueError("--auto_critical_start_delay_steps cannot be negative.")
     if args.auto_critical_override_cooldown < 0:
@@ -2537,6 +2555,21 @@ def main():
             )
             critical_frames_dir.mkdir(parents=True, exist_ok=True)
             logger.info("Critical transition key frames will be saved to %s", critical_frames_dir)
+        def tactile_is_healthy() -> bool:
+            """Return True when dual-finger Paxini sensors are both streaming fresh samples."""
+            if not use_tactile or getattr(follower, "tactile", None) is None:
+                return False
+            tac = follower.tactile
+            stale_limit_s = max(1.0, float(getattr(getattr(tac, "config", None), "max_age_s", 0.25)) * 4.0)
+            for side_name in ("left", "right"):
+                sensor = getattr(tac, side_name, None)
+                if sensor is None:
+                    continue
+                sample = getattr(sensor, "latest_sample", None)
+                if sample is None or not sample.is_fresh(stale_limit_s):
+                    return False
+            return True
+
         critical_detector = None
         if args.auto_critical:
             from lerobot.policies.pi05_rlt.critical import CriticalPhaseDetector
@@ -2547,11 +2580,15 @@ def main():
                 threshold_off=args.auto_critical_threshold_off,
                 smooth_steps=args.auto_critical_smooth_steps,
                 min_on_chunks=args.auto_critical_min_on_chunks,
+                off_confirm_chunks=args.auto_critical_off_confirm_chunks,
             )
             logger.info(
-                "Auto critical-phase detection active (on>=%.2f, off<=%.2f, smooth=%d chunks).",
+                "Auto critical-phase detection active (on>=%.2f, off<=%.2f, smooth=%d, "
+                "min_on=%d, off_confirm=%d, tactile_hold_fz=%.1f, tactile_max_hold=%d).",
                 args.auto_critical_threshold_on, args.auto_critical_threshold_off,
-                args.auto_critical_smooth_steps,
+                args.auto_critical_smooth_steps, args.auto_critical_min_on_chunks,
+                args.auto_critical_off_confirm_chunks, args.auto_critical_tactile_hold_fz,
+                args.auto_critical_tactile_max_hold_steps,
             )
 
         for episode in range(start_episode, args.max_episodes + 1):
@@ -2586,9 +2623,14 @@ def main():
             # the next positioning phase below, so an operator press is never
             # silently swallowed.
             _last_critical_seen = False  # per-episode baseline; 'c' boundaries are detected by changes
-            _last_z_rl = None  # cached z_rl from the previous chunk (early auto-detection)
+            _last_z_rl = None  # latest synchronized z_rl from the current autonomous chunk
             _auto_fired_once = False  # single critical segment per episode: auto ON happened
             _critical_sustained_steps = 0  # consecutive critical steps (actor takeover guard)
+            _tactile_off_hold_count = 0
+            _last_console_source: str | None = None
+            _rl_console_blocks = 0
+            if critical_detector is not None:
+                critical_detector.reset()
             intervention_steps = 0
             human_active = False
             hil_terminal_requested = False
@@ -2776,6 +2818,7 @@ def main():
                         # (goal = present, soft torque) so the leader neither drops
                         # nor fights the human. No torque-off here.
                         human_active = True
+                        _last_console_source = "HIL"
                         teleop.enter_human_mode(args.leader_hil_min_dwell_s)
                         action_cache.clear()
                         takeover.handoff_finished(True)
@@ -2879,7 +2922,6 @@ def main():
                     continue
 
                 # ── Autonomous boundary inference and execution ──
-                _auto_triggered = False  # per-boundary: did the early auto-detector fire?
                 obs = read_follower_observation("autonomous pre-action")
                 if obs is None:
                     break
@@ -2898,14 +2940,11 @@ def main():
                         logger.warning("Debug image save failed: %s", _exc)
                 try:
                     state_tensor = obs_to_state_tensor(obs).to(device)
-                    # Early detection BEFORE the (blocking) inference: use the
-                    # previous chunk's cached z_rl + current proprio so the
-                    # auto-detector fires before the inference stall, removing
-                    # ~0.5-1 s of detection lag (the boundary inference waits
-                    # for the diffusion to finish).
                     # Gating: skip the start-of-episode delay window, and once
                     # the single critical segment has run its course (auto ON ->
                     # OFF), do not auto-ON again in this episode.
+                    # Detection runs ONCE per 10-step boundary right after
+                    # inference using time-aligned (z_rl[t], proprio[t], tac[t]).
                     _auto_detection_armed = (
                         critical_detector is not None
                         and episode_step_counter >= args.auto_critical_start_delay_steps
@@ -2916,23 +2955,6 @@ def main():
                         )
                         and time.time() - CRITICAL_MANUAL_OVERRIDE_AT >= args.auto_critical_override_cooldown
                     )
-                    if _auto_detection_armed and _last_z_rl is not None:
-                        _early_tac = obs.get("tactile") if getattr(critical_detector, "tactile_dim", 0) > 0 else None
-                        desired = critical_detector.update(
-                            _last_z_rl,
-                            normalize_state(state_tensor)[:rlt_config.state_dim].detach().cpu().numpy(),
-                            tactile=_early_tac,
-                        )
-                        if desired is not None and desired != CRITICAL_PHASE_ACTIVE:
-                            CRITICAL_PHASE_ACTIVE = desired
-                            _auto_triggered = True
-                            if desired:
-                                _auto_fired_once = True
-                            logger.info(
-                                "[KEY] Auto critical phase %s (early, P(critical)=%.3f)",
-                                "STARTED" if desired else "STOPPED",
-                                critical_detector.last_probability,
-                            )
                     # --replan_every_window (default ON): force a fresh 50-step
                     # plan at EVERY 10-step window for BOTH the frozen VLA and
                     # the RL actor, so the reference chunk is always sampled
@@ -2946,22 +2968,6 @@ def main():
                     # cadence: smooth, but references become chunk-continuation).
                     if args.replan_every_window:
                         action_cache.clear()
-                    # Replan only when the cached VLA chunk can no longer serve
-                    # the next 10-step window (≈ every 50 control steps = 1.67 s
-                    # at 30 Hz) — i.e. full-chunk execution, exactly like
-                    # lerobot-record. Replanning at every window (every 0.33 s)
-                    # forced each boundary through the full 10-step flow-matching
-                    # diffusion of the 3B model (~1-5 s), so pure-VLA motion froze
-                    # between chunks (0.33 s of motion followed by 1-5 s of waiting). While the
-                    # cached chunk still covers the window, reuse its raw actions
-                    # and only recompute z_rl for the CURRENT observation
-                    # (extract_embeddings = 1 cheap LM forward; the image-only
-                    # prefix hidden states depend on the images, not on the
-                    # action values, so any aligned sub-chunk works).
-                    # The leftover-reuse path relies on extract_embeddings accepting
-                    # action blocks shorter than chunk_size (the vla_compat noise and
-                    # the embed_suffix attention-mask length were fixed accordingly),
-                    # so Stage 2 keeps its original logic here.
                     needs_replan = (
                         action_cache.raw_actions is None
                         or action_cache.next_index + rlt_config.n_action_steps_rl
@@ -2972,11 +2978,20 @@ def main():
                             obs, state_tensor, prev_chunk_left_over=None, inference_delay=0,
                         )
                         action_cache.refresh(raw_actions.detach(), z_rl.detach(), rlt_config.action_dim)
+                    elif (
+                        not CRITICAL_PHASE_ACTIVE
+                        and not _auto_detection_armed
+                        and action_cache.z_rl is not None
+                    ):
+                        # Pre-critical approach inside a cached 50-step VLA chunk:
+                        # zero remote RPC pause before auto_critical arms.
+                        z_rl = action_cache.z_rl
                     else:
-                        cached_leftover = action_cache.remaining_raw_actions()
+                        # Pass full cached 50-step chunk to avoid 50 vs 10 shape
+                        # mismatch on remote/local skip-diffusion embedding calls.
                         _, z_rl = run_pi05_inference(
                             obs, state_tensor,
-                            raw_actions_for_embedding=cached_leftover,
+                            raw_actions_for_embedding=action_cache.raw_actions,
                         )
                 except RemotePI05Error as exc:
                     _remote_consec_errors[0] += 1
@@ -3008,22 +3023,51 @@ def main():
                 vla_actions, action_index, _ = action_cache.take(rlt_config.n_action_steps_rl)
                 _last_z_rl = z_rl.detach().cpu().numpy().squeeze()
 
-                # ── Critical-phase classifier bookkeeping (auto-detection + logging) ──
-                auto_triggered = _auto_triggered
+                # ── Critical-phase classifier bookkeeping (single synced check per window) ──
+                auto_triggered = False
                 if (
                     _auto_detection_armed
                     and critical_detector is not None
-                    and not auto_triggered
                     and time.time() - CRITICAL_MANUAL_OVERRIDE_AT >= args.auto_critical_override_cooldown
                 ):
-                    # First chunk of the episode (no cached z_rl yet): fall back
-                    # to a post-inference check with the fresh z_rl.
                     _post_tac = obs.get("tactile") if getattr(critical_detector, "tactile_dim", 0) > 0 else None
+                    _tactile_block_off = False
+                    _gate_peak_fz = 0.0
+                    if (
+                        CRITICAL_PHASE_ACTIVE
+                        and args.auto_critical_tactile_hold_fz > 0.0
+                        and tactile_is_healthy()
+                        and (
+                            args.auto_critical_tactile_max_hold_steps <= 0
+                            or _critical_sustained_steps < args.auto_critical_tactile_max_hold_steps
+                        )
+                    ):
+                        _gate_tf = follower.tactile.read_features()
+                        _gate_peak_fz = float(_gate_tf["tactile_peak_fz"])
+                        if _gate_peak_fz >= args.auto_critical_tactile_hold_fz:
+                            _tactile_block_off = True
                     desired = critical_detector.update(
                         _last_z_rl,
                         normalize_state(state_tensor)[:rlt_config.state_dim].detach().cpu().numpy(),
                         tactile=_post_tac,
+                        block_off=_tactile_block_off,
                     )
+                    if critical_detector.last_off_blocked:
+                        _tactile_off_hold_count += 1
+                        if _tactile_off_hold_count == 1 or _tactile_off_hold_count % 3 == 0:
+                            logger.info(
+                                "[KEY] Auto critical OFF blocked by tactile gate "
+                                "(P(critical)=%.3f, peakFz=%.1f >= %.1f, sustained=%d steps).",
+                                critical_detector.last_probability, _gate_peak_fz,
+                                args.auto_critical_tactile_hold_fz, _critical_sustained_steps,
+                            )
+                            print(
+                                f"[CRITICAL] 触觉门控保持关键阶段 "
+                                f"(P={critical_detector.last_probability:.3f}, "
+                                f"peakFz={_gate_peak_fz:.0f}>={args.auto_critical_tactile_hold_fz:.0f}, "
+                                f"step {episode_step_counter})",
+                                flush=True,
+                            )
                     if desired is not None and desired != CRITICAL_PHASE_ACTIVE:
                         CRITICAL_PHASE_ACTIVE = desired
                         auto_triggered = True
@@ -3033,6 +3077,11 @@ def main():
                             "[KEY] Auto critical phase %s (P(critical)=%.3f)",
                             "STARTED" if desired else "STOPPED",
                             critical_detector.last_probability,
+                        )
+                        print(
+                            f"[CRITICAL] {'进入关键阶段' if desired else '退出关键阶段'} "
+                            f"(P={critical_detector.last_probability:.3f}, step {episode_step_counter})",
+                            flush=True,
                         )
                 if CRITICAL_PHASE_ACTIVE != _last_critical_seen:
                     direction = "on" if CRITICAL_PHASE_ACTIVE else "off"
@@ -3102,6 +3151,27 @@ def main():
                     if actor.is_residual:
                         residual = (requested_actions - ref_actions).abs().mean().item()
                         logger.debug("Actor residual correction: %.4f (scale=%.3f)", residual, actor._residual_scale)
+
+                if action_source == "ACTOR":
+                    _rl_console_blocks += 1
+                    if _last_console_source != "ACTOR":
+                        print(
+                            f"[RL] >>> 正在RL介入控制 (ep {episode}, step {episode_step_counter})",
+                            flush=True,
+                        )
+                    elif _rl_console_blocks % 3 == 0:
+                        print(
+                            f"[RL] 正在RL控制中... (step {episode_step_counter}, peakFz={episode_peak_fz:.0f})",
+                            flush=True,
+                        )
+                    _last_console_source = "ACTOR"
+                else:
+                    if _last_console_source == "ACTOR":
+                        print(
+                            f"[RL] <<< 退出RL，交回VLA (ep {episode}, step {episode_step_counter})",
+                            flush=True,
+                        )
+                    _last_console_source = "VLA"
 
                 window_executed_steps = 0
                 takeover_during_chunk = False

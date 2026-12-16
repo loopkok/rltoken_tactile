@@ -24,7 +24,7 @@
   // ── Remote GPU π0.5 + Stage-1 server (via SSH -L tunnel) ───────────
   "remote_pi05_url": "tcp://127.0.0.1:18090",
   "remote_timeout_s": 5.0,
-  "remote_jpeg_quality": 95,
+  "remote_jpeg_quality": 85,
   "remote_max_consecutive_errors": 3,
 
   // Local paths are optional in remote mode; metadata & stats come from server hello.
@@ -63,17 +63,20 @@
 
   // ── Execution ──────────────────────────────────────────────────────
   "control_fps": 30.0,
-  "steps_per_episode": 1500,
+  "steps_per_episode": 500,
   "max_episodes": 100,
   "replan_every_window": false,       // smooth 50-step full-chunk VLA execution (1 RPC per 1.67s in vla_only)
   "actor_execution_steps": 10,
   "actor_execute_mean": true,
   "actor_noise_std": 0.0,
   "reset_between_episodes": true,
+  "reset_steps": 45,
+  "reset_dt": 0.04,
+  "reset_tolerance_deg": 8.0,
   "manual_positioning": false,
   "actor_max_relative_target": {
-    "shoulder_pan": 7.0, "shoulder_lift": 10.0, "elbow_flex": 8.0,
-    "wrist_flex": 8.0, "wrist_roll": 4.0, "gripper": 7.0
+    "shoulder_pan": 4.0, "shoulder_lift": 5.0, "elbow_flex": 5.0,
+    "wrist_flex": 5.0, "wrist_roll": 3.0, "gripper": 3.0
   },
   "observation_retries": 8,
   "observation_retry_delay_s": 0.5,
@@ -91,11 +94,14 @@
   "auto_critical": false,
   "critical_classifier": "",
   "actor_critical_delay_steps": 15,
-  "auto_critical_threshold_on": 0.75,
-  "auto_critical_threshold_off": 0.45,
-  "auto_critical_smooth_steps": 4,
-  "auto_critical_min_on_chunks": 3,
-  "auto_critical_start_delay_steps": 60,
+  "auto_critical_threshold_on": 0.60,
+  "auto_critical_threshold_off": 0.40,
+  "auto_critical_smooth_steps": 5,
+  "auto_critical_min_on_chunks": 6,
+  "auto_critical_off_confirm_chunks": 2,
+  "auto_critical_start_delay_steps": 90,
+  "auto_critical_tactile_hold_fz": 30.0,
+  "auto_critical_tactile_max_hold_steps": 160,
   "auto_critical_once": true,
   "auto_critical_override_cooldown": 3.0,
   "save_critical_frames": true,
