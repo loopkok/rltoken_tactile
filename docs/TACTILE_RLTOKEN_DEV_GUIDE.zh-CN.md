@@ -57,6 +57,7 @@
     - [5.4.4 后续三阶段真机实验路线图、目录命名规范与实测记录表](#544-后续三阶段真机实验路线图目录命名规范与实测记录表)
     - [5.4.5 阶段一首轮真机在线 RL 实录：`stage2_v3_vt_fixed`（Run 1，50 回合）与根因复盘](#545-阶段一首轮真机在线-rl-实录stage2_v3_vt_fixedrun-150-回合与根因复盘)
     - [5.4.6 阶段一第二轮实录：`stage2_v3_vt_fixed_r2`（Run 2，50 回合洁净双指视触预训）](#546-阶段一第二轮实录stage2_v3_vt_fixed_r2run-250-回合洁净双指视触预训)
+    - [5.4.7 阶段一在线闭环实录：`stage2_v3_vt_fixed_r2_online`（Run 2b，Ep 51–80）与早退 OFF 根因定位](#547-阶段一在线闭环实录stage2_v3_vt_fixed_r2_onlineep-5180与早退-off-根因定位)
   - [5.5 常见异常与调参速查](#55-常见异常与调参速查)
 - [6. 当前验证状态、已知边界与面试提炼](#6-当前验证状态已知边界与面试提炼)
   - [6.1 三端已完成验证（基线 `d57bc8b`）](#61-三端已完成验证基线-d57bc8b)
@@ -933,7 +934,7 @@ python scripts/export_rlt_pretrained.py \
 | **V1: 纯视觉 Stage-1 + Stage-2 RL** | 待填 | 待填 | 待填 | 待填 | 待填 | 待填 | `outputs/stage2_v1_vis_fixed` |
 | **V3: 视触 Stage-1 + Stage-2 RL（Run 1 基线排障）** | 50 试 / 46 录（4 丢弃），`4,234` updates；前 20 回合 HIL 15（14 胜 1 败）+ VLA 5（0 胜）；后 26 回合自主 RL 16（**4 胜 12 败 = 25.0%**，Ep 26/30/34/48）+ HIL 10（9 胜 1 败） | 待修复重训后测（见 `5.4.5`） | — | 左指正常、**右指自 Ep 4 冻死全零（43 回合）** | 虚假偏载 `p50=131.0` | `0` | `outputs/stage2_v3_vt_fixed`（Run 1 排障归档） |
 | **V3: 视触 Stage-1 + Stage-2 RL（Run 2 洁净预训）** | 50 试 / 42 录（8 丢弃），`3,248` updates、`Buffer=656`；因全程未按 `a` 解锁 Actor（`rl=0`），实为平滑 VLA+HIL 洁净预训（自主 VLA `18/28=64.3%`，末 8 自主 `7/8=87.5%`） | 待续跑 `--resume_from` 开 `a` 实测（Actor 离线步间跳变 `p95=1.30°`） | — | 双指 100% 正常（`L=158 / R=152.5`） | `p50=11.0 / p90=61.0`（`beta=9.56`） | `0` | `outputs/stage2_v3_vt_fixed_r2`（可直接 `--resume_from` 续跑在线闭环） |
-| **V3: 视触 Stage-1 + Stage-2 RL（Run 2b 在线闭环）** | 待填（从 `r2/final_checkpoint.pt` 续跑 Ep 51–80 并按 `a`） | 待填 | 待填 | 待填 | 待填 | 待填 | `outputs/stage2_v3_vt_fixed_r2_online` |
+| **V3: 视触 Stage-1 + Stage-2 RL（Run 2b 在线闭环）** | 续跑 `Ep 51–80`（30 试 / 21 录 / 9 丢弃），`4,360` updates，`Buffer=872`（`human=398`）；**前半程 `Ep 51–60` 自主 RL `7/7 = 100%`**（`Ep 51–64` `9/10 = 90%`，`Success last 20 = 95%`，已存档 `checkpoint_ep60.pt`），后半程 `Ep 65–80` 因关键阶段早退 OFF 跌至 `3/7 = 42.9%`（总自主 RL `12/17 = 70.6%`，HIL `3/4`） | 待先修复早退 OFF 后冻结评测 `checkpoint_ep60.pt`（见 `5.4.7`） | — | 双指 0 故障，插入期 `peakFz 124–192` | 正常 | `0` | `outputs/stage2_v3_vt_fixed_r2_online`（峰值权重 `checkpoint_ep60.pt` @ `upd=3,881`） |
 
 **4. 阶段二实测记录表：三大压力工况零样本抗扰 & 在线适应（各 10–20 次）**
 
@@ -995,6 +996,34 @@ python scripts/export_rlt_pretrained.py \
 - **结论与下一步**：
   - Run 2 观察到的“夹歪碰掉管 / 孔前松爪”是纯 π0.5 VLA 自身残留误差（且 `replan_every_window=false` 开环 50 步块在孔口受阻拖延时容易提前走到块尾松爪段）；
   - `outputs/stage2_v3_vt_fixed_r2/final_checkpoint.pt` 无需作废，可直接 **`--resume_from` 续跑第 51–80 回合并务必按 `a` 解锁 RL**（或先用 `infer_rlt_stage2_pi05.py --resume_from ...` 实测该视触 Actor 的首轮真机表现）。
+
+#### 5.4.7 阶段一在线闭环实录：`stage2_v3_vt_fixed_r2_online`（Ep 51–80）与早退 OFF 根因定位
+
+- **实验时间与版本**：`2026-12-16 17:07–17:24`（仅 **`16.5 min`**），commit `392c1eb`，从 `outputs/stage2_v3_vt_fixed_r2/final_checkpoint.pt`（`3,248` upd）续跑 `Ep 51–80` 并在启动后立即按 **`a`** 解锁视触 RL Actor 在线真机介入；硬件与链路 **100% 零故障**（`0` 相机掉线、`0` 触觉停流、`0` 护盾触发、`0` 远端断连；`716` 次 RPC，`p50_rtt = 446.1 ms`、`p95_rtt = 1023.9 ms`、`mean_tx = 21.1 KB`、`mean_rx = 4.8 KB`）。
+- **核心战绩（前后半程鲜明分化）**：
+  - 总计尝试 `30` 回合，有效记录 **`21` 回合**，手动 `d` 丢弃 `9` 回合（`Ep 54/61/67/69/70/74/77/78/79`）；累计梯度更新至 **`4,360` 步**，`Buffer = 872`（`human = 398`）；
+  - **前半程 `Ep 51–60`（已完整存档 `checkpoint_ep60.pt` @ `upd=3,881`）**：纯自主 RL **`7/7 = 100.0%`**（`Ep 51/52/55/57/58/59/60`，`rl_steps = 60–120`，`Success (last 20)` 飙升至 **`95%`**），HIL `2/2`；
+  - **扩展前半程 `Ep 51–64`**：纯自主 RL **`9/10 = 90.0%`**（仅 `Ep 62` 失败，恰为首次 30 步早退 OFF）；
+  - **后半程 `Ep 65–80`**：纯自主 RL 骤降至 **`3/7 = 42.9%`**（`Ep 66/73/75` 胜，`Ep 65/71/72/80` 败），叠加 `7` 次因早退/卡边被丢弃的回合；
+  - **总计 `Ep 51–80`**：纯自主 RL **`12/17 = 70.6%`**，HIL `3/4`。
+- **RL 指标审计（排除 Critic 崩坏/梯度爆炸）**：
+  - `rl_metrics.log` 全程健康：`q1_mean` 从 `+0.214` 单调平滑爬升至 **`+0.296`**，`actorQ` 紧贴 `+0.222 → +0.299`（无过估计），`bc` 稳定在 `0.00364–0.00469`（末期 `0.00375`），平滑项 `delta` 保持 `0.184–0.286`（末期 `0.222`），说明**策略网络本身没有学坏**。
+- **100% 量化与图像铁证：全部自主失败均源于“关键阶段 30 步早退 OFF”**
+  1. **时长 100% 一一对应**：全部 `12` 次自主 RL 成功回合的关键阶段均持续 **`70–130` 步（`2.3–4.3 s`）**；而全部 `5` 次自主 RL 失败回合均发生**早退 OFF（`30–60` 步）**——其中 `Ep 61 / 62 / 72 / 74 / 80` **全部精准卡在 `30` 步（`rl = 20` 步 = `0.67 s`）瞬间退出**！对比 80 条训练演示中最短关键阶段为 `57` 帧（`1.9 s`，中位数 `93` 帧），`30` 步在物理上绝无可能完成插孔。
+  2. **`critical_frames/*_off_auto_top.jpg` 现场抓拍铁证**：
+     - 正常退出（`ep060_step00280_off_auto_top.jpg`，成功，`dur=130`）：黑管已深插入孔，夹爪已完全张开并撤离到管口上方；
+     - 早退退出（`ep062_step00210 / ep072_step00190 / ep080_step00200_off_auto_top.jpg`，全部失败，`dur=30`）：**三帧画面几乎完全一致**——夹爪仍紧握着黑管，管底正卡在**白色试管架右上外沿角上、100% 在孔外**，`peakFz = 99–152` 清晰显示仍在夹持，却被自动检测器误判 `P(critical) = 0.000–0.042` 提前退出！
+  3. **代码层 4 处叠加缺陷（已逐行核实）**：
+     - **缺陷 A（同一 10 步窗内重复调用 `update()` 两次 + 错位帧喂入）**：`scripts/train_rlt_stage2_pi05.py` 第 `4122` 行在推理前用上一窗旧 `_last_z_rl[t-10]` 配当前 `proprio[t]` 做了 `early` 检测，但未跳过第 `4241` 行的 `post` 检测（仅判断 `not auto_triggered`），导致关键阶段内每 10 步 `_update_count` 加 `+2`、直接把防抖窗口砍半，且 `(z_rl[t-10], proprio[t])` 时间错位在碰沿停顿时极易打出极低误判概率；
+     - **缺陷 B（单帧一票否决式 OFF）**：`lerobot/src/lerobot/policies/pi05_rlt/critical.py` 第 `207` 行 `if probability <= self.threshold_off or mean <= self.threshold_off:`，只要**单帧原始概率**跌破 `0.40` 就直接绕过 5 帧滑动平均瞬间退出；
+     - **缺陷 C（最小驻留 `min_on_chunks` 过短 + `auto_critical_once=True` 永久锁死）**：`configs/stage2_pi05_tactile_remote.json` 未显式设置 `auto_critical_min_on_chunks`，回退 CLI 默认 `2`（叠缺陷 A 仅容忍 `20` 步 RL 即放行 OFF），且退出后 `auto_critical_once=True` 永久禁止 RL 再次接管，迫使机械臂切回开环 VLA 直到失败，并把 `terminal_snapshot`（`reward=0`）错误锚定在步 190–210 污染后半程回放缓冲；
+     - **缺陷 D（缺少触觉物理门控）**：当前使用的 `critical_clf_vt_notac_030000.pt` 不直接读取实时触觉力，在 `peakFz > 30` 明显仍紧握试管未松爪时，仍盲目允许自动退出关键阶段；同时 Ep 62 起试管连续落偏至白架右外沿，每次一碰右沿就瞬间触发早退 OFF，令后半程雪崩（需同步复核白架是否被微撞左移 2–3 mm）。
+- **四层根治修复方案与下一步动作**：
+  1. **修复 `train_rlt_stage2_pi05.py` / `infer_rlt_stage2_pi05.py` 重复调用与错位检测**：每个 10 步窗仅在推理后用同步的 `(z_rl[t], proprio[t])` 调用 1 次 `critical_detector.update()`（或严格互斥 `early` / `post`），不再重复递增 `_update_count`；
+  2. **修复 `critical.py` 单帧早退**：将 Fast OFF 改为**连续 2 帧 `<= threshold_off` 或滑动平均 `<= threshold_off`**，彻底杜绝单帧抖动误退；
+  3. **配置层收紧最小驻留**：在远程配置中显式设置 `"auto_critical_min_on_chunks": 6`（严格 `60` 步 = `2.0 s`，对齐 80 条演示最短关键段 `57` 帧）；
+  4. **新增“双指触觉物理门控 OFF（Tactile-Gated OFF）”**：仅当双指实时 `live_peak_fz <= 30.0`（确认已松爪脱离试管）或超过安全上限（如 `160` 步）时才放行自动 OFF——只要夹爪还握着试管，哪怕视觉碰沿 OOD 概率跌至 `0.000`，RL 仍持续保持控制完成孔口柔顺搜孔！
+  5. **立即利用已保存峰值权重**：修完上述 4 层防护并核对白架桌面基准线后，优先用 `infer_rlt_stage2_pi05.py` 对峰值权重 **`outputs/stage2_v3_vt_fixed_r2_online/checkpoint_ep60.pt`**（前半程 `7/7 = 100%`）执行 `20` 次冻结评测，锁定阶段一 **V3 固定孔位** 正式成绩。
 
 ### 5.5 常见异常与调参速查
 
