@@ -1,7 +1,7 @@
 # SO-101 双指帕西尼触觉 × RL-Token (π0.5) 开发文档与实验指南
 
-> **文档版本**：v1.3（2026-12-09，补充双卡 `fp16 mmap` 预计算、Stage-1 双版本 `vt_paper_v1` vs `paper_v1` 30k 训练实录与关键阶段流水线）  
-> **代码基线**：`RL-Token-Pi05-open` commit `d57bc8b`（含 `v0.1.0` 触觉集成、`v0.1.2` 实机重标定、`d57bc8b` 远程 TCP Server/Client）  
+> **文档版本**：v1.4（2026-12-23，补充 Stage-2 三轮真机实录、4 层防早退 + 触觉物理门控 OFF 修复、`infer` 自动解锁与第三人称相机偏移定位工具）  
+> **代码基线**：`RL-Token-Pi05-open` `v0.2.0`（含 `v0.1.0` 触觉集成、`v0.1.2` 实机重标定、`d57bc8b` 远程 `RLTP v1`、`0f40b44` 4 层防早退与触觉物理门控、`c81de9f` 部署自动解锁与复位同步、`0a3991b` 相机叠图回正工具）  
 > **参考论文**：*RL Token: Bootstrapping Online RL with Vision-Language-Action Models*（arXiv:2604.23073v2）  
 > **目标硬件**：SO-101 机械臂（6 自由度：5 关节 + 1 夹爪）+ 2× 帕西尼 Paxini MC-M2020-Elite（3×3×3D 力触觉阵列）  
 > **典型任务**：接触密集型精细操作——试管抓取与插架（`"Pick up the black test tube and insert it into the hole in the white rack"`）
@@ -58,6 +58,7 @@
     - [5.4.5 阶段一首轮真机在线 RL 实录：`stage2_v3_vt_fixed`（Run 1，50 回合）与根因复盘](#545-阶段一首轮真机在线-rl-实录stage2_v3_vt_fixedrun-150-回合与根因复盘)
     - [5.4.6 阶段一第二轮实录：`stage2_v3_vt_fixed_r2`（Run 2，50 回合洁净双指视触预训）](#546-阶段一第二轮实录stage2_v3_vt_fixed_r2run-250-回合洁净双指视触预训)
     - [5.4.7 阶段一在线闭环实录：`stage2_v3_vt_fixed_r2_online`（Run 2b，Ep 51–80）与早退 OFF 根因定位](#547-阶段一在线闭环实录stage2_v3_vt_fixed_r2_onlineep-5180与早退-off-根因定位)
+    - [5.4.8 阶段一排障收尾：4 层防早退修复、`infer` 自动解锁与第三人称相机偏移定位](#548-阶段一排障收尾4-层防早退修复infer-自动解锁与第三人称相机偏移定位)
   - [5.5 常见异常与调参速查](#55-常见异常与调参速查)
 - [6. 当前验证状态、已知边界与面试提炼](#6-当前验证状态已知边界与面试提炼)
   - [6.1 三端已完成验证（基线 `d57bc8b`）](#61-三端已完成验证基线-d57bc8b)
@@ -1025,6 +1026,18 @@ python scripts/export_rlt_pretrained.py \
   4. **新增“双指触觉物理门控 OFF（Tactile-Gated OFF）”**：仅当双指实时 `live_peak_fz <= 30.0`（确认已松爪脱离试管）或超过安全上限（如 `160` 步）时才放行自动 OFF——只要夹爪还握着试管，哪怕视觉碰沿 OOD 概率跌至 `0.000`，RL 仍持续保持控制完成孔口柔顺搜孔！
   5. **立即利用已保存峰值权重**：修完上述 4 层防护并核对白架桌面基准线后，优先用 `infer_rlt_stage2_pi05.py` 对峰值权重 **`outputs/stage2_v3_vt_fixed_r2_online/checkpoint_ep60.pt`**（前半程 `7/7 = 100%`）执行 `20` 次冻结评测，锁定阶段一 **V3 固定孔位** 正式成绩。
 
+#### 5.4.8 阶段一排障收尾：4 层防早退修复、`infer` 自动解锁与第三人称相机偏移定位
+
+- **4 层防早退 + 双指触觉物理门控 OFF（commit `0f40b44`）**：
+  - 按 `5.4.7` 方案完整落盘到 `critical.py`、`train_rlt_stage2_pi05.py`、`infer_rlt_stage2_pi05.py` 与 4 份触觉配置（`min_on_chunks=6` 从 ON 起点计时无拖尾、`off_confirm_chunks=2`、单窗同步单次 `update()` + 回合初 `reset()`、`tactile_hold_fz=30.0` / `max_hold_steps=160`），新增 4 项单测，GPU 机全量回归升级至 **`57 passed, 0 failed`**；
+  - 随后的实机 4 局试跑（`outputs/eval_fixed_v3`）验证新检测器关键段持续 **`100 / 220 / 100 / 60` 步，0 次早退**。
+- **部署脚本 `infer_rlt_stage2_pi05.py` 两项修复（commit `c81de9f`）**：
+  - 排查 `eval_fixed_v3` 日志确认前 4 局全程为 `Source: VLA`（原 `infer` 默认 `ACTOR_ENABLED=False` 且未同步 `2ff511c` Follower 初姿复位修复）；现已改为非 `--vla_only` 模式启动**自动解锁 `ACTOR_ENABLED=True`**，并同步 Follower 初姿复位与 HIL 夹爪预紧力保留。
+- **第三人称相机偏移根因实锤与实时回正工具（commit `0a3991b`）**：
+  - 将原始 80 条训练集参考帧（`ep00_start.jpg`）与 Run 2b / `eval_fixed_v3` 画面做逐像素叠图与相位相关测算，实锤第三人称相机 `/dev/cam_top` 在测完纯视觉 `V0` 后发生整体偏移：**`Δx = +98.2 px, Δy = +72.4 px, Edge IoU = 20.9%`**（白架右沿从 `x=367 px` 漂移至 `442–465 px`）。这解释了纯视觉 VLA 整体向白架右外沿偏撞及分类器 OOD 误跌的全部现象，同时反证离线基座（`pi05_merged_030000` / Stage-1 / 分类器）均健康无需重训；
+  - 已新增 [`so101_tools/align_top_camera.py`](../so101_tools/align_top_camera.py)（Web MJPEG `:8088` + `--gui`，支持半透明叠图 / 绿品红重影 / 绿线轮廓与实时 `(Δx, Δy)` 读数，已在 `192.168.50.3` 实测 `30.0 FPS`）并在机器人机备妥 `outputs/ref_frames/ep00_start.jpg`；下一步先用该工具将 `/dev/cam_top` 回正至 `|Δx|, |Δy| <= 5 px` 并贴标，5 局复验 `V0` 恢复 `80%+` 后新开目录干净完成阶段一三方评测。
+- **项目交接文件**：根目录已生成 [`AGENTS.md`](../AGENTS.md) 与 [`HANDOFF.md`](../HANDOFF.md) 并更新 [`CHANGELOG.md`](../CHANGELOG.md)（`v0.2.0`）。
+
 ### 5.5 常见异常与调参速查
 
 | 现象 | 可能原因 | 调整建议 |
@@ -1041,17 +1054,17 @@ python scripts/export_rlt_pretrained.py \
 
 ## 6. 当前验证状态、已知边界与面试提炼
 
-### 6.1 三端已完成验证（基线 `d57bc8b`）
+### 6.1 三端已完成验证（基线 `v0.2.0`）
 
 | 检查项 | 执行环境 | 命令 / 范围 | 结果 |
 | :--- | :--- | :--- | :--- |
 | **语法编译 & Shell 检查** | Mac Python 3.13.5 / zsh | `py_compile`（全部新增/修改 `.py`）+ `bash -n so101_tools/run_remote_tunnel.sh` | **全部通过**（`exit 0`） |
-| **JSONC 键校验** | Mac Python 3.13.5 | AST 核对本地配置（70/79 键）与远程配置 `infer_pi05_tactile_remote.json`（83 键）、`stage2_pi05_tactile_remote.json`（74 键） | **`missing=[]` 全部匹配** |
+| **JSONC 键校验** | Mac Python 3.13.5 | AST 核对 4 份触觉配置（`stage2_remote` 86 键、`infer_remote` 89 键、`stage2` 75 键、`infer` 82 键） | **`missing=[]` 全部匹配** |
 | **Python 3.8 兼容性** | Mac Python 3.8.20 (`touchsim`) | 共享驱动 mock 并行 tare/read + `so101_tools/paxini_tactile.py --config ... --mock --check` | **通过**（`rot90=1`, `100.4/100.7 Hz`, 0 错帧） |
 | **真机双传感器联调** | Mac Python 3.8.20 (`touchsim`) | `so101_tools/paxini_tactile.py --check` + 实时 Web 工作台 | **通过**（`99.9/100.0 Hz`, 0 错帧，峰值 RTT ~1 ms / 991 Hz） |
 | **Mac 本地单测** | Mac Python 3.13.5 (`base`) | `pytest tests/test_remote_pi05.py tests/test_paxini_tactile.py -v` | `test_remote_pi05`: **7 passed, 2 skipped**；`test_paxini_tactile`: **6 passed, 5 skipped**（无 `torch` 自动跳过） |
-| **机器人主机端到端预检** | `192.168.50.3` `rlt`（`torch 2.11.0+cpu`, `cv2 4.13.0`） | `resize_with_pad_torch` 对齐、JPEG RGB 顺序、`--probe`、`RemotePI05Client.infer()`、`infer --vla_only --dry_run`、`stage2` 拒绝 `vla_only`、`stage2 --dry_run` | **7/7 全部通过**（`mean_diff = 0.271 uint8`） |
-| **GPU 主机全量回归测试** | `180.163.75.205` `rlt`（`torch 2.10.0+cu128`, `CUDA_VISIBLE_DEVICES=""`） | 全部 7 个 pytest 文件（含 `test_remote_pi05.py` 端到端 `dry_run`） | **`53 passed, 0 failed, 0 skipped`（`24.86s`）** |
+| **机器人主机端到端预检** | `192.168.50.3` `rlt`（`torch 2.11.0+cpu`, `cv2 4.13.0`） | `unittest`（`test_critical_classifier` 12/12 + `test_train_rlt_stage2_pi05`）、`--probe`、`train`/`infer` 实机配置 `--dry_run`、`align_top_camera.py` `/dev/cam_top` | **全部通过**（`align_top_camera` 实测 `30.0 FPS`） |
+| **GPU 主机全量回归测试** | `180.163.75.205` `rlt`（`torch 2.10.0+cu128`, `CUDA_VISIBLE_DEVICES=""`） | 全部 7 个 pytest 文件（含 `test_remote_pi05.py` 及 4 项防早退/触觉门控单测） | **`57 passed, 0 failed, 0 skipped`（`24.38s`）** |
 | **Pi0.5 权重与 LoRA 合并** | `180.163.75.205` `rlt` | JAX→PyTorch 转换、PaliGemma tokenizer 逐 token 核验、30k 双卡 DDP+LoRA 训练与 `030000`/`018000` 独立合并重载 | **通过**（`All keys loaded successfully!`，`030000` merge `Δloss=5.0e-5`，帧 100 `MAE=0.414°`，RTX 3090 `290.6 ms / 8.83 GiB`） |
 | **首轮远程纯视觉 SFT 评测** | `192.168.50.3` ↔ `180.163.75.205` | `030000` `vla_only` 真机插孔评测（16 次尝试 / 150 次远端 chunk RPC） | **13/16（81.25%）**，0 超时 / 0 断连 / 0 护盾误触发（`peakFz 162–202`） |
 | **Stage-1 预计算与双版本训练** | `180.163.75.205` GPU 1+2 | 双卡分片 `fp16 mmap`（28,334 帧）+ 并行 30k 步 `vt_paper_v1` / `paper_v1`（`bs=32, bf16`） | **双双完成（0 NaN）**：`vt` last500 `0.2641`（best `0.2420`）vs `vis` last500 `0.2594`（best `0.2559`） |
@@ -1072,7 +1085,7 @@ CUDA_VISIBLE_DEVICES="" pytest \
   tests/test_export_helpers.py -v
 ```
 
-验收目标：全部 **PASSED（`53 passed, 0 failed, 0 skipped`）**，同时确认纯视觉旧契约、触觉契约与远程 `RLTP` v1 契约均无回归。
+验收目标：全部 **PASSED（`57 passed, 0 failed, 0 skipped`）**，同时确认纯视觉旧契约、触觉契约与远程 `RLTP` v1 契约均无回归。
 
 ### 6.3 已知边界与可选增强脚本
 

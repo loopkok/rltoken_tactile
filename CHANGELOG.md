@@ -6,6 +6,42 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.2.0] - 2026-12-23
+
+End-to-end cloud-edge deployment (`RLTP v1` zero-pickle TCP), full offline Stage-1 + critical-phase pipeline, real-robot Stage-2 control hardening (4-layer premature-OFF guard + dual-finger tactile physical OFF gate), and live third-person camera alignment tooling.
+
+### Added
+
+- **Zero-Pickle Remote Client-Server Inference & Online RL (`RLTP v1`)**:
+  - `scripts/rlt_remote_pi05.py` & `scripts/rlt_remote_server.py`: Binary framed TCP protocol hosting frozen π0.5 + Stage-1 `RLTokenEncoder` on remote RTX 3090 (`vla_only` and `rlt` modes, `--probe` latency benchmark, auto-reconnect, local HOLD watchdog).
+  - `so101_tools/run_remote_tunnel.sh`, `configs/stage2_pi05_tactile_remote.json`, `configs/infer_pi05_tactile_remote.json`, and `tests/test_remote_pi05.py` (9 end-to-end tests including `dry_run` preflight).
+- **4-Layer Premature-OFF Guard & Tactile Physical OFF Gate**:
+  - `lerobot/src/lerobot/policies/pi05_rlt/critical.py`: Added `off_confirm_chunks=2` smoothed OFF, fixed `_on_since_update` to count from ON segment start (zero exit lag on normal insertions), added `block_off` physical guard (`last_off_blocked`) and full `reset()`.
+  - `scripts/train_rlt_stage2_pi05.py` & `scripts/infer_rlt_stage2_pi05.py`: Added `--auto_critical_off_confirm_chunks`, `--auto_critical_tactile_hold_fz` (`30.0`), and `--auto_critical_tactile_max_hold_steps` (`160`), plus per-episode `critical_detector.reset()`.
+  - `tests/test_critical_classifier.py`: Added 4 unit tests verifying single-frame dip immunity, lag-free `min_on_chunks`, tactile OFF holding/release, and `reset()`.
+- **Real-Robot Stage-2 Robustness & Tooling**:
+  - Single-finger tactile stall guard (`check_tactile_health()` locking adaptive BC to `bc_max`), `--replay_stride` (`1` default in remote config), incremental background HIL materialization, and live `[RL]` / `[CRITICAL]` terminal cues.
+  - `so101_tools/align_top_camera.py`: Live Web MJPEG (`:8088`) + optional `--gui` third-person camera alignment overlay against training reference frames (`ep00_start.jpg`) with Alpha / Green-Magenta Ghost / Edge-Guide modes and real-time phase-correlation `(Δx, Δy)` readout.
+  - `AGENTS.md` & `HANDOFF.md`: Concise long-term agent rules and current dynamic handoff state for continuing development.
+
+### Changed & Fixed
+
+- **Stage-2 Smooth Control & Reset / HIL Fixes**:
+  - `scripts/train_rlt_stage2_pi05.py` & `scripts/infer_rlt_stage2_pi05.py`: Removed stale pre-inference `(z_rl[t-10], proprio[t])` double-call detection in favor of a single time-aligned `update()` per 10-step window; switched startup reset target to Follower's own initial pose (fixing `Reset failed 13°` and restoring inter-episode `tare_tactile()`); anchored HIL gripper offset to `last_valid_target["gripper.pos"]` to preserve clamping preload; passed full 50-step `action_cache.raw_actions` on skip-diffusion RPCs (matching `lerobot/src/lerobot/policies/pi05_rlt/vla_compat.py` noise length) and enabled pre-critical zero-RPC reuse.
+  - `scripts/infer_rlt_stage2_pi05.py`: Auto-enables `ACTOR_ENABLED=True` on startup in deployment mode (when not `--vla_only`).
+  - `configs/{stage2,infer}_pi05_tactile{,_remote}.json`: Tuned smooth real-robot execution (`replan_every_window=false`, `actor_execute_mean=true`, `actor_max_relative_target` `{4,5,5,5,3,3}`, `delta_weight=0.02`, `contact_bc_min=5.5`, `online_q_weight=0.5`, `min_on_chunks=6`, `off_confirm_chunks=2`, `tactile_hold_fz=30.0`).
+- **Critical Classifier & Recording Pipeline**:
+  - `scripts/precompute_critical_zrl.py` & `scripts/train_critical_classifier.py`: Aligned quantile proprio normalization, fast mmap `z_rl` extraction, and local dataset `root=` loading.
+  - `lerobot/src/lerobot/scripts/lerobot_record.py`: Auto-set `dataset.root` on `RESUME=true` and guarded 0-frame episodes.
+- **Documentation**: Updated `docs/TACTILE_RLTOKEN_DEV_GUIDE.zh-CN.md` to `v1.4` with SFT 30k eval (`13/16 = 81.25%`), Stage-1 `vt_paper_v1` vs `paper_v1`, 3-way critical classifier ablation (`Val IoU = 0.900`), 3-phase real-robot roadmap, Stage-2 Run 1 / Run 2 / Run 2b postmortems, and third-person camera shift audit.
+
+### Verification
+
+- GPU host full 7-suite regression (`CUDA_VISIBLE_DEVICES="" pytest ...`): **`57 passed, 0 failed, 0 skipped`** (`24.38 s`).
+- Robot host `192.168.50.3`: `unittest` (`test_critical_classifier.py` 12/12 + `test_train_rlt_stage2_pi05.py`) passed; live `--dry_run` preflights for `train_rlt_stage2_pi05.py` and `infer_rlt_stage2_pi05.py` against remote GPU server passed; `align_top_camera.py` verified at `30.0 FPS` on `/dev/cam_top`.
+
+---
+
 ## [0.1.2] - 2026-12-08
 
 ### Changed
